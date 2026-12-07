@@ -5,6 +5,8 @@ import json
 import math
 from pathlib import Path
 
+from document_hygiene import observe_note
+
 
 def enabled(state):
     return state.get('version', 1) >= 2
@@ -143,6 +145,11 @@ def operation_note(a, root, path, note):
                     raise ValueError('At most 128 validation notes per selected context.')
                 notes.append(item)
                 a.write_json(owner, state)
+        if changed:
+            with a.locked(path.with_suffix('.lock')):
+                current = a.read_json(path)
+                if observe_note(current, item):
+                    a.write_json(path, current)
         return {'id': item['id'], 'changed': changed, 'context': str(owner), 'validation': True}
     with a.locked(path.with_suffix('.lock')):
         state = a.read_json(path)
@@ -154,6 +161,7 @@ def operation_note(a, root, path, note):
             if len(notes) >= 128:
                 raise ValueError('At most 128 operation notes per context.')
             notes.append(item)
+            observe_note(state, item)
             state.setdefault('selected_work', {}).pop('deferral', None)
             a.write_json(path, state)
     return {'id': item['id'], 'changed': changed, 'context': str(path)}

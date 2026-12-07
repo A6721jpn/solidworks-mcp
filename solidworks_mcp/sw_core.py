@@ -528,6 +528,10 @@ def as_list(com_array: Any) -> list[Any]:
 # --------------------------------------------------------------------------
 
 
+class NoRunningSolidWorks(RuntimeError):
+    """The SolidWorks application is absent from the COM running object table."""
+
+
 def running_app() -> Any:
     """Attach only to an already-running SOLIDWORKS session; never start one.
 
@@ -543,8 +547,16 @@ def running_app() -> Any:
     pythoncom.CoInitialize()
     try:
         clsid = pywintypes.IID("SldWorks.Application")
-        dispatch = pythoncom.GetActiveObject(clsid).QueryInterface(pythoncom.IID_IDispatch)
+        try:
+            running = pythoncom.GetActiveObject(clsid)
+        except pywintypes.com_error as exc:
+            if exc.hresult == -2147221021:  # MK_E_UNAVAILABLE
+                raise NoRunningSolidWorks("No running SOLIDWORKS session is available.") from exc
+            raise
+        dispatch = running.QueryInterface(pythoncom.IID_IDispatch)
         app = win32com.client.dynamic.Dispatch(dispatch)
+    except NoRunningSolidWorks:
+        raise
     except Exception as exc:
         raise RuntimeError(
             "No running SOLIDWORKS session is available. Open SOLIDWORKS and finish any modal dialogs first."
@@ -637,11 +649,13 @@ def require_assembly() -> tuple[Any, Any]:
     return app, doc
 
 
-def document_info(doc: Any) -> dict[str, Any]:
+def document_info(doc: Any, *, require_dirty: bool = False) -> dict[str, Any]:
     doc_type_num = document_type(doc)
     try:
         dirty = bool(value(doc, "GetSaveFlag"))
     except Exception:
+        if require_dirty:
+            raise
         dirty = False
     title = str(value(doc, "GetTitle"))
     path = str(value(doc, "GetPathName") or "")
