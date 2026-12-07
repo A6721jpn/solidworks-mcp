@@ -152,7 +152,7 @@ class DocumentToolTests(unittest.TestCase):
         from solidworks_mcp import sw_file
 
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'opened.sldprt'
+            path = (Path(folder) / 'opened.sldprt').resolve()
             path.touch()
             for already_visible in (False, True):
                 doc = document(path.name, path, visible=already_visible)
