@@ -27,6 +27,8 @@ Invoke `python coverage_audit.py --workspace ABSOLUTE_ROOT COMMAND`. Inputs and 
 | `operation-note --context C --note FILE` | Record opaque authorized CAD work and available measurements. |
 | `fallback-note --context C --note FILE` | Record an unrecognized UI fallback and its reason. |
 | `propose --context C --proposal FILE` | Capability and efficiency assessments, candidates or a justified empty result. |
+| `lint-windows --context C` | Check recorded window cleanup. Exit 2 if tracked windows or script activity still need verification. |
+| `record-window-lint --context C --report FILE` | Record a fresh, clean JSON result from `solidworks_mcp.cli lint-documents`. |
 | `select --context C --selection FILE` | User selection of a particular displayed proposal. |
 | `advance --context C --update FILE` | Selected-item progress, verification, blocker or explicit pause/resume. |
 | `post-work --context C --receipt FILE` | Version-1 fallback receipts and deferrals. New contexts use `propose`, `select` and `advance`. |
@@ -39,10 +41,18 @@ Coverage and improvement completion are separate. A ticket, source edit or offli
 
 Selected work has no fixed one-continuation ceiling. Actual progress permits additional Stop continuations, including when `stop_hook_active` is true. Repeated prose, timestamps and replay are not progress. Three consecutive boundaries without progress leave an explicit unfinished state instead of looping or claiming success. Session start and later prompts surface owned unfinished work. Saved state does not run a closed app or create a background agent.
 
+## SolidWorks window cleanup
+
+1. Before opening or creating documents, run `list_open_documents`. Use the keys of visible or dirty documents as the baseline and preserve their unsaved changes.
+2. Close each disposable window with `close_document` and `discard_unsaved=true`. Use the exact document key. Save any backup or deliverable you intend to keep open.
+3. Run `lint_open_documents` with the captured `baseline_document_keys` and a `keep` entry with a reason for each retained window. Record opaque operations before running this check. Hidden assembly references are ignored. Later CAD mutations invalidate the receipt.
+
+For CLI verification, write those arguments in a JSON file and run `python -m solidworks_mcp.cli lint-documents --arguments-file FILE`. Save the JSON output in the workspace and pass it to `record-window-lint`. The CLI exits 0 for a clean check, 2 for violations and 1 for an error. Stop requests cleanup on ordinary and selected-work validation turns. If cleanup does not progress, Stop leaves the warning visible.
+
 ## Measurements and limits
 
 Status summarizes observed call count, known processing time and serialized response bytes, including missing-measurement counts. Timing comes from actual response metadata where available. Bytes measure response volume, not actual tokens. Response payloads are not retained for metrics.
 
-Opaque script bodies are not executed or inspected by hooks; record their CAD operations explicitly. A script path or `run_script` call alone does not prove atomic coverage. UI attribution remains bounded and can be uncertain. Keep source declarations, connected tools and actual changed behavior distinct.
+Hooks recognize document API names in tool inputs. They never open or execute script files. Record the CAD operations performed by a script explicitly. A script path or `run_script` call alone does not prove atomic coverage. UI attribution remains bounded and can be uncertain. Keep source declarations, connected tools and actual changed behavior distinct.
 
 The active agent is responsible for truthful presentation, interpreting the actual user reply and performing verification. Stored assertions are validated for identity, scope, freshness and hashes; they are not cryptographic execution proofs. Never invent evidence.

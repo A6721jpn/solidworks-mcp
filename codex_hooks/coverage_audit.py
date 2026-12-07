@@ -16,6 +16,7 @@ import time
 
 from ui_routes import detect as detect_ui, awaited_calls
 import selected_work
+import document_hygiene
 
 
 SCRIPT_TRANSPORTS = {'run_script', 'run_recipe', 'run_macro'}
@@ -562,6 +563,12 @@ def process_hook(root, event):
         ui_metric_wrapper = event.get('tool_name') == 'functions.exec' and any(
             parts == ['tools', 'mcp__cua_repl__js'] for parts, _ in awaited_calls(text_input(event).get('code', '')))
         if operation is None and not ui:
+            if kind == 'PostToolUse' and path.exists():
+                with locked(path.with_suffix('.lock')):
+                    state = read_json(path)
+                    identity = str(event.get('tool_use_id') or digest([event.get('tool_name'), text_input(event)]))
+                    if document_hygiene.observe(api, root, state, event, identity, operation):
+                        write_json(path, state)
             return {}
         if kind == 'PreToolUse' and operation is None and not any(item['attribution'] == 'confirmed' for item in ui):
             return {}
@@ -577,9 +584,13 @@ def process_hook(root, event):
                 return hook_context(kind, 'CAD validation belongs to selected improvement work in ' + str(owner)
                                     + '. Preserve CAD copies and record actual live behavior; do not recursively propose validation work. '
                                     'Additional unselected scope requires a separate proposal and user selection.')
+            identity = str(event.get('tool_use_id') or digest([event.get('tool_name'), text_input(event)]))
+            with locked(path.with_suffix('.lock')):
+                state = read_json(path)
+                if document_hygiene.observe(api, root, state, event, identity, operation):
+                    write_json(path, state)
             with locked(owner.with_suffix('.lock')):
                 state = read_json(owner)
-                identity = str(event.get('tool_use_id') or digest([event.get('tool_name'), text_input(event)]))
                 validations = state.setdefault('validation_events', [])
                 if not any(e['id'] == identity for e in validations) and not (operation and operation['wrapper_only']) and not ui_metric_wrapper:
                     validations.append({'id': identity, 'tool': str(event.get('tool_name', ''))[:300],
@@ -599,6 +610,7 @@ def process_hook(root, event):
                 return hook_context(kind, 'CAD coverage preflight is recorded. Prefer existing atomic tools.')
             changed = False
             identity = str(event.get('tool_use_id') or digest([event.get('tool_name'), text_input(event)]))
+            changed |= document_hygiene.observe(api, root, state, event, identity, operation)
             for observed in ui:
                 _, added = add_fallback(state, {**observed, 'event_ids': [identity]})
                 changed |= added
@@ -699,6 +711,19 @@ def process_hook(root, event):
         if outcome.get('decision') == 'block':
             reason += ' Legacy review also pending: ' + ', '.join(str(p) for p in requested)
         outcome.update({'decision': 'block', 'reason': reason})
+    if not event.get('turn_id') and not path.exists():
+        latest = selected_work.latest_reply(api, root, session)
+        if latest:
+            path = context_path(root, latest['context'])
+    if path.exists():
+        with locked(path.with_suffix('.lock')):
+            state = read_json(path)
+            windows = document_hygiene.stop(api, state, path, event)
+            if windows.get('decision') == 'block':
+                write_json(path, state)
+                outcome.update(decision='block', reason=(windows['reason'] + '\n' + outcome.get('reason', '')).strip())
+            elif windows.get('systemMessage'):
+                outcome['systemMessage'] = (outcome.get('systemMessage', '') + '\n' + windows['systemMessage']).strip()
     if outcome.get('decision') == 'block':
         selected_work.remember_continuation(api, root, session, outcome['reason'])
     return outcome
@@ -763,9 +788,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('hook')
     commands.add_parser('catalog')
-    for name in ('preflight', 'finish', 'status', 'fallback-note', 'post-work', 'propose', 'select', 'advance', 'operation-note'):
+    for name in ('preflight', 'finish', 'status', 'fallback-note', 'post-work', 'propose', 'select', 'advance', 'operation-note', 'lint-windows', 'record-window-lint'):
         command = commands.add_parser(name)
         command.add_argument('--context', required=True)
+        if name == 'record-window-lint':
+            command.add_argument('--report', required=True)
         if name == 'preflight':
             command.add_argument('--operations', required=True)
             command.add_argument('--validation-of')
@@ -786,6 +813,18 @@ def main(argv=None):
             output = catalog(root)
         else:
             path = context_path(root, args.context)
+            if args.command in {'lint-windows', 'record-window-lint'}:
+                with locked(path.with_suffix('.lock')):
+                    state = read_json(path)
+                    if args.command == 'record-window-lint':
+                        if not inside(args.report, root):
+                            raise ValueError('Window lint JSON must be inside the workspace.')
+                        report = json.loads(Path(args.report).read_text(encoding='utf-8-sig'))
+                        document_hygiene.record_receipt(sys.modules[__name__], state, report, 'cli')
+                        write_json(path, state)
+                    output = document_hygiene.summary(state)
+                print(json.dumps(output, ensure_ascii=False))
+                return 0 if output['ok'] else 2
             if args.command == 'preflight':
                 if not inside(args.operations, root):
                     raise ValueError('Operations JSON must be inside the workspace.')
@@ -813,6 +852,7 @@ def main(argv=None):
                         write_json(path, state)
                     output = {**state, 'context': str(path), 'evidence_digest': evidence_digest(state),
                               'postwork_digest': postwork_digest(state),
+                              'document_hygiene': document_hygiene.summary(state),
                               'coverage_status': 'pending' if coverage_pending(state) else (state.get('review_receipt') or {}).get('status', 'not_required'),
                               'improvement_status': improvement_status(state),
                               'metrics': selected_work.metric_summary(state),

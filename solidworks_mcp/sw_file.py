@@ -21,6 +21,8 @@ from typing import Any
 from collections import Counter
 import math
 import re
+import tempfile
+import time
 import unicodedata
 
 import pythoncom
@@ -42,6 +44,7 @@ from .sw_core import (
     iter_feature_objects,
     logger,
     nothing,
+    NoRunningSolidWorks,
     open_document_by_path,
     OUTPUT_ROOT,
     rebuild,
@@ -54,6 +57,169 @@ from .sw_core import (
     value,
     whats_wrong,
 )
+
+
+def _document_key(key: str) -> str:
+    return key if key.startswith("untitled:") else document_path_key(key)
+
+
+def _disposable_path(path: str, workspace: Path) -> bool:
+    if not path:
+        return False
+    location = Path(path).resolve()
+    return any(location.is_relative_to(parent.resolve())
+               for parent in (workspace / "scratch", Path(tempfile.gettempdir())))
+
+
+def _open_document_entries(app: Any, workspace: Path) -> list[dict[str, Any]]:
+    active = app.ActiveDoc
+    entries = []
+    for doc in as_list(value(app, "GetDocuments")):
+        info = document_info(doc, require_dirty=True)
+        entries.append({
+            **info,
+            "type": info["document_type"],
+            "visible": bool(value(doc, "Visible")),
+            "active": active is not None and (doc is active or int(flag_methods(app, "IsSame").IsSame(doc, active)) == 1),
+            "read_only": bool(value(doc, "IsOpenedReadOnly")),
+            "untitled": not info["path"],
+            "disposable_path": _disposable_path(info["path"], workspace),
+        })
+    return entries
+
+
+def _workspace(args: dict[str, Any]) -> Path:
+    if args.get("workspace_root"):
+        return Path(args["workspace_root"]).resolve()
+    parents = Path(__file__).resolve().parents
+    checkout = parents[3] if len(parents) > 3 else None
+    return checkout if checkout is not None and (checkout / "AGENTS.md").is_file() else OUTPUT_ROOT.parent
+
+
+_WORKSPACE_ARG = {"type": "string", "description": "Workspace root used to identify paths under scratch/."}
+
+
+@tool(
+    "list_open_documents",
+    "List all loaded documents and their window visibility, without activating any document.",
+    {"workspace_root": _WORKSPACE_ARG},
+)
+def list_open_documents(args: dict[str, Any]) -> dict[str, Any]:
+    try:
+        app = running_app()
+    except NoRunningSolidWorks:
+        from .sw_deform import native_frames
+
+        if native_frames():
+            raise RuntimeError("SOLIDWORKS has a window but its running COM session could not be reached.")
+        return result(True, "SOLIDWORKS is not running.", cad_running=False, documents=[])
+    documents = _open_document_entries(app, _workspace(args))
+    return result(True, f"Read {len(documents)} loaded documents.", cad_running=True, documents=documents)
+
+
+@tool(
+    "close_document",
+    "Close one explicitly identified visible document without saving. Refuses dirty documents "
+    "unless discard_unsaved is true. Use only for a disposable document or when the user asks to close it.",
+    {"document_key": {"type": "string"}, "discard_unsaved": {"type": "boolean", "default": False}},
+    ["document_key"],
+)
+def close_document(args: dict[str, Any]) -> dict[str, Any]:
+    key = _document_key(str(args["document_key"]))
+    app = running_app()
+    workspace = _workspace(args)
+    documents = _open_document_entries(app, workspace)
+    matches = [doc for doc in documents if _document_key(doc["document_key"]) == key]
+    if len(matches) != 1:
+        return result(False, f"Expected one open document for '{args['document_key']}', found {len(matches)}.")
+    target = matches[0]
+    if not target["visible"]:
+        return result(False, f"'{target['document_key']}' has no visible window to close.")
+    title = target["title"]
+    if sum(doc["title"].casefold() == title.casefold() for doc in documents) != 1:
+        return result(False, f"Cannot close '{title}' safely because its SolidWorks title is ambiguous.")
+    if target["dirty"] and args.get("discard_unsaved") is not True:
+        return result(False, f"'{title}' has unsaved changes. Save it first, or pass discard_unsaved=True "
+                      "to discard disposable changes.")
+    flag_methods(app, "CloseDoc").CloseDoc(title)
+    remaining = _open_document_entries(app, workspace)
+    matching = [doc for doc in remaining if _document_key(doc["document_key"]) == key]
+    visible = [doc for doc in remaining if doc["visible"]]
+    closed = not any(doc["visible"] for doc in matching)
+    return result(closed, f"Closed '{title}'." if closed else f"'{title}' still has a visible window.",
+                  closed=closed, still_loaded_as_reference=closed and bool(matching),
+                  discarded_unsaved=closed and target["dirty"] and not any(doc["dirty"] for doc in matching),
+                  document_key=target["document_key"],
+                  active_document_after=next((doc for doc in remaining if doc["active"]), None),
+                  remaining_visible_documents=visible)
+
+
+@tool(
+    "lint_open_documents",
+    "Verify that new windows are closed or are saved with an explicit keep reason. "
+    "Supply the visible document keys captured before CAD work to protect pre-existing documents.",
+    {
+        "baseline_document_keys": {"type": "array", "items": {"type": "string"}},
+        "keep": {"type": "array", "items": {
+            "type": "object", "required": ["document_key", "reason"],
+            "properties": {"document_key": {"type": "string"}, "reason": {"type": "string"}},
+        }},
+        "workspace_root": _WORKSPACE_ARG,
+    },
+)
+def lint_open_documents(args: dict[str, Any]) -> dict[str, Any]:
+    checked_at = time.time()
+    baseline = args.get("baseline_document_keys")
+    keep = args.get("keep", [])
+    if baseline is not None and (not isinstance(baseline, list) or
+                                 any(not isinstance(key, str) or not key.strip() for key in baseline)):
+        raise ValueError("baseline_document_keys must be an array of nonempty document keys.")
+    if not isinstance(keep, list) or any(not isinstance(item, dict) or
+            not isinstance(item.get("document_key"), str) or not item["document_key"].strip() or
+            not isinstance(item.get("reason"), str) for item in keep):
+        raise ValueError("keep must be an array of document keys and reasons.")
+    baseline_keys = {_document_key(key) for key in baseline or []}
+    reasons = {_document_key(item["document_key"]): item["reason"].strip() for item in keep}
+    if len(reasons) != len(keep):
+        raise ValueError("Each keep document key must be unique.")
+    listed = list_open_documents(args)["data"]
+    visible = [doc for doc in listed["documents"] if doc["visible"]]
+    violations, kept, exempt = [], [], []
+
+    def violation(doc, rule, message, remediation):
+        violations.append({**{k: doc[k] for k in ("document_key", "title", "path", "dirty")},
+                           "rule": rule, "message": message, "remediation": remediation})
+
+    resolve = "Close disposable windows with close_document(discard_unsaved=True), or save and declare the window in keep."
+    visible_keys = {_document_key(doc["document_key"]) for doc in visible}
+    for doc in visible:
+        key = _document_key(doc["document_key"])
+        if key in baseline_keys:
+            exempt.append(doc["document_key"])
+        elif doc["untitled"]:
+            violation(doc, "untitled", "The document has no saved path.", resolve)
+        elif doc["dirty"]:
+            violation(doc, "dirty", "The document has unsaved changes.", resolve)
+        elif key not in reasons and (baseline is not None or doc["disposable_path"]):
+            violation(doc, "undeclared", "The open document has no keep declaration.", resolve)
+        if key in reasons:
+            if doc["untitled"] or doc["dirty"] or not Path(doc["path"]).is_file() or not reasons[key]:
+                violation(doc, "invalid_keep", "A kept window needs a saved file, no unsaved changes and a nonempty reason.",
+                          resolve)
+            else:
+                kept.append({"document_key": doc["document_key"], "reason": reasons[key]})
+    cad_running = listed["cad_running"]
+    if cad_running:
+        for item in keep:
+            key = item["document_key"]
+            if _document_key(key) not in visible_keys:
+                violation({"document_key": key, "title": key, "path": "", "dirty": None},
+                          "invalid_keep", "The kept document has no visible window.", "Remove the stale keep declaration.")
+    ok = not violations
+    status = "cad_not_running" if not cad_running else "clean" if ok else "violations"
+    return result(ok, f"Open document lint: {status}.", status=status, cad_running=cad_running,
+                  visible_documents=visible, violations=violations, kept=kept, exempt_baseline=exempt,
+                  baseline_document_keys=baseline, checked_at=checked_at)
 
 
 def validated_output_path(path: str, allowed_extensions: set[str], allow_overwrite: bool = False) -> Path:
@@ -305,11 +471,19 @@ def open_document(args: dict[str, Any]) -> dict[str, Any]:
                               reloaded=True, activated=False, error_code=status,
                               active_document=document_info(current) if current is not None else None)
         return result(True, f"Reloaded {path} without discarding changes.",
-                      reloaded=True, activated=True, document=document_info(current), read_only=read_only)
+                      reloaded=True, activated=True, document=document_info(current), read_only=read_only,
+                      opened_new_window=False)
     if path.suffix.lower() in {".step", ".stp"}:
         return _open_step(app, path)
     if doc_type is None:
         return result(False, "Only native SOLIDWORKS and STEP files can be opened.")
+    try:
+        documents = as_list(value(app, "GetDocuments"))
+    except AttributeError:
+        documents = [app.ActiveDoc] if app.ActiveDoc is not None else []
+    target_key = document_path_key(str(path))
+    already_visible = any(document_path_key(str(value(d, "GetPathName") or "")) == target_key
+                          and bool(value(d, "Visible")) for d in documents)
     errors, warnings = byref_long(0), byref_long(0)
     doc = app.OpenDoc6(str(path), doc_type, 0, "", errors, warnings)
     if doc is None:
@@ -327,9 +501,11 @@ def open_document(args: dict[str, Any]) -> dict[str, Any]:
             f"Opened {path}, but SOLIDWORKS could not make it active.",
             error_code=int(activation_errors.value),
             document=document_info(doc),
+            opened_new_window=not already_visible,
             active_document=document_info(current) if current is not None else None,
         )
-    return result(True, f"Opened and activated {path}.", document=document_info(current))
+    return result(True, f"Opened and activated {path}.", document=document_info(current),
+                  opened_new_window=not already_visible)
 
 
 _STEP_PRODUCT = re.compile(rb"#\d+\s*=\s*PRODUCT\s*\(\s*'((?:''|[^'])*)'\s*,\s*'((?:''|[^'])*)'", re.I)
@@ -427,9 +603,9 @@ def _open_step(app: Any, path: Path) -> dict[str, Any]:
         current = app.ActiveDoc
     if current is None or int(app.IsSame(imported, current)) != 1:
         return result(False, "STEP imported, but its document could not be verified as active.",
-                      imported=True, source_path=str(path), document=document_info(imported),
+                      imported=True, opened_new_window=True, source_path=str(path), document=document_info(imported),
                       error_code=int(errors.value))
-    return result(True, f"Imported and activated {path}.", source_path=str(path),
+    return result(True, f"Imported and activated {path}.", source_path=str(path), opened_new_window=True,
                   document=document_info(current), error_code=int(errors.value))
 
 
@@ -514,13 +690,15 @@ def insert_step_reference(args: dict[str, Any]) -> dict[str, Any]:
 )
 def save_document(args: dict[str, Any]) -> dict[str, Any]:
     _, doc = active_document()
+    previous_document_key = document_info(doc)["document_key"]
     output = validated_output_path(
         str(args["path"]), {".sldprt", ".sldasm", ".slddrw"}, bool(args.get("overwrite", False))
     )
     clear_selection(doc)
     saved = _save_as(doc, str(output))
     if saved:
-        return result(True, f"Saved document to {output}.", path=str(output))
+        return result(True, f"Saved document to {output}.", path=str(output),
+                      previous_document_key=previous_document_key, document=document_info(doc))
     return result(False, _save_failure_reason(doc, output), path=str(output))
 
 
@@ -557,7 +735,7 @@ def save_active_document(args: dict[str, Any]) -> dict[str, Any]:
     return result(
         saved,
         f"Saved active document to {path}." if saved else "SOLIDWORKS failed to save the active document.",
-        path=path,
+        path=path, document=document_info(doc),
     )
 
 

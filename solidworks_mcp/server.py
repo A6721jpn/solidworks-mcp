@@ -117,6 +117,7 @@ INSTRUCTIONS = (
 # Tools whose result gets no auto-diff: they do not change geometry, or they
 # already report the change themselves.
 READ_ONLY_TOOLS = {
+    "list_open_documents", "lint_open_documents", "close_document",
     "solidworks_status", "get_active_document_info", "inspect_document_references",
     "replace_drawing_reference", "create_new_document", "open_document", "copy_part_document",
     "save_document", "save_active_document", "export_document", "rebuild_document",
@@ -244,7 +245,7 @@ def _dispatch_locked(name: str, arguments: dict[str, Any] | None) -> dict[str, A
             timing["guards"] += (perf_counter() - guard_started) * 1000
             return finish(result(False, "Close the existing PropertyManager before creating Deform.",
                           active_commands=pages, command_still_open=True))
-    if name in NATIVE_UI_TOOLS:
+    if name in NATIVE_UI_TOOLS or name in {"list_open_documents", "lint_open_documents"}:
         timing["guards"] += (perf_counter() - guard_started) * 1000
         handler_started = perf_counter()
         try:
