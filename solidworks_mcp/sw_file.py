@@ -132,6 +132,15 @@ def get_active_document_info(args: dict[str, Any]) -> dict[str, Any]:
     return result(True, "Read active document.", document=document_info(doc))
 
 
+def _dependency_pairs(raw: Any) -> list[tuple[str, str]]:
+    if raw is None:
+        return []
+    if (not isinstance(raw, (tuple, list)) or len(raw) % 2
+            or any(not isinstance(item, str) or not item for item in raw)):
+        raise RuntimeError("SOLIDWORKS returned incomplete dependency data.")
+    return list(zip(raw[::2], raw[1::2]))
+
+
 @tool(
     "inspect_document_references",
     "Read the saved model references of a drawing without opening it or switching documents.",
@@ -148,15 +157,8 @@ def inspect_document_references(args: dict[str, Any]) -> dict[str, Any]:
     app = running_app()
     flag_methods(app, "GetDocumentDependencies2")
     raw = app.GetDocumentDependencies2(str(path), False, False, False)
-    if raw is not None and not isinstance(raw, (tuple, list)):
-        raise RuntimeError("SOLIDWORKS returned incomplete drawing reference data.")
-    entries = list(raw) if raw is not None else []
-    if len(entries) % 2 or any(not isinstance(item, str) or not item for item in entries):
-        raise RuntimeError("SOLIDWORKS returned incomplete drawing reference data.")
-    references = [
-        {"name": entries[i], "path": entries[i + 1], "exists": Path(entries[i + 1]).is_file()}
-        for i in range(0, len(entries), 2)
-    ]
+    references = [{"name": name, "path": path_str, "exists": Path(path_str).is_file()}
+                  for name, path_str in _dependency_pairs(raw)]
     message = "Read saved drawing references." if references else "SOLIDWORKS returned no saved drawing references."
     return result(True, message, drawing_path=str(path), references=references)
 
@@ -429,6 +431,78 @@ def _open_step(app: Any, path: Path) -> dict[str, Any]:
                       error_code=int(errors.value))
     return result(True, f"Imported and activated {path}.", source_path=str(path),
                   document=document_info(current), error_code=int(errors.value))
+
+
+def _folder_body_counts(doc: Any) -> tuple[int, int]:
+    # GetBodies2 would marshal thousands of body objects just to count them.
+    counts = {}
+    feature = value(doc, "FirstFeature")
+    while feature is not None:
+        kind = value(feature, "GetTypeName2")
+        if kind in ("SolidBodyFolder", "SurfaceBodyFolder"):
+            folder = value(feature, "GetSpecificFeature2")
+            counts[kind] = int(value(folder, "GetBodyCount"))
+            if len(counts) == 2:
+                break
+        feature = value(feature, "GetNextFeature")
+    return counts.get("SolidBodyFolder", 0), counts.get("SurfaceBodyFolder", 0)
+
+
+@tool(
+    "insert_step_reference",
+    "Insert a STEP at its file coordinates as one linked 3D Interconnect feature in the exact active part. "
+    "Requires a writable part, no open sketch or selection, and a STEP not already directly referenced. "
+    "Returns the observed reference path and added solid/sheet body counts. Does not save, heal or change import settings.",
+    {"expected_document_path": {"type": "string", "minLength": 1},
+     "step_path": {"type": "string", "description": "Absolute path to an existing .step or .stp file."}},
+    ["expected_document_path", "step_path"],
+)
+def insert_step_reference(args: dict[str, Any]) -> dict[str, Any]:
+    src = Path(args["step_path"])
+    if not src.is_absolute() or src.suffix.lower() not in {".stp", ".step"} or not src.is_file():
+        return result(False, "Provide an absolute path to an existing STEP file.")
+    src = src.resolve()
+    _, doc = require_document_path(args["expected_document_path"], 1)
+    if value(flag_methods(doc, "IsOpenedReadOnly"), "IsOpenedReadOnly"):
+        return result(False, "Cannot insert a STEP reference in a read-only part.")
+    if value(doc.SketchManager, "ActiveSketch") is not None:
+        return result(False, "Close the active sketch before inserting a STEP reference.")
+    if flag_methods(doc.SelectionManager, "GetSelectedObjectCount2").GetSelectedObjectCount2(-1):
+        return result(False, "Clear the current selection before inserting a STEP reference.")
+
+    flag_methods(doc, "GetDependencies2", "InsertImportedFeature")
+
+    def matching_links() -> list[str]:
+        pairs = _dependency_pairs(doc.GetDependencies2(False, False, False))
+        return [p for _, p in pairs if Path(p).is_absolute() and Path(p).resolve() == src]
+
+    if matching_links():
+        return result(False, "This part already directly references the requested STEP; nothing inserted.")
+
+    before_solids, before_sheets = _folder_body_counts(doc)
+    error = byref_long(0)
+    feature_name = None
+    try:
+        feature = doc.InsertImportedFeature(str(src), error)
+        if feature is None or error.value:
+            raise RuntimeError(f"Native STEP insertion failed (error {error.value}).")
+        feature_name = str(value(feature, "Name"))
+        if not value(feature, "Is3DInterconnectFeature"):
+            raise RuntimeError("The returned feature is not a linked 3D Interconnect feature.")
+        links = matching_links()
+        if len(links) != 1:
+            raise RuntimeError("Could not verify the new direct reference to the requested STEP.")
+        solids, sheets = _folder_body_counts(doc)
+        solids -= before_solids
+        sheets -= before_sheets
+        if min(solids, sheets) < 0 or solids + sheets == 0:
+            raise RuntimeError("No net addition of STEP bodies could be verified.")
+    except Exception as exc:
+        return result(False, f"{exc} Inspect the part before retrying; it has not been saved.",
+                      may_have_changes=True, feature_name=feature_name, error_code=int(error.value))
+    return result(True, "Inserted one linked STEP reference. The part has not been saved.",
+                  feature_name=feature_name, reference_path=links[0],
+                  added_solid_bodies=solids, added_sheet_bodies=sheets)
 
 
 @tool(
