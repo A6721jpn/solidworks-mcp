@@ -474,7 +474,7 @@ def insert_step_reference(args: dict[str, Any]) -> dict[str, Any]:
 
     def matching_links() -> list[str]:
         pairs = _dependency_pairs(doc.GetDependencies2(False, False, False))
-        return [p for _, p in pairs if document_path_key(p) == document_path_key(str(src))]
+        return [p for _, p in pairs if Path(p).is_absolute() and Path(p).resolve() == src]
 
     if matching_links():
         return result(False, "This part already directly references the requested STEP; nothing inserted.")

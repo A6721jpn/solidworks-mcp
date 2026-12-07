@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import win32api
+
 from solidworks_mcp import sw_file
 
 
@@ -22,7 +24,7 @@ class BodyFolderTests(unittest.TestCase):
 
 class StepReferenceTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
+        folder = tempfile.TemporaryDirectory(prefix='STEP reference ')
         self.addCleanup(folder.cleanup)
         self.step = Path(folder.name) / 'source.STP'
         self.step.touch()
@@ -60,6 +62,15 @@ class StepReferenceTests(unittest.TestCase):
     def test_existing_link_refused_before_insert(self):
         self.doc.GetDependencies2.side_effect = [('source', str(self.step))]
         self.assertFalse(self.call()['ok'])
+        self.doc.InsertImportedFeature.assert_not_called()
+
+    def test_short_dependency_path_is_the_same_step(self):
+        short = win32api.GetShortPathName(str(self.step))
+        if Path(short) == self.step.resolve():
+            self.skipTest('8.3 path names are disabled on this volume')
+        self.doc.GetDependencies2.side_effect = [('source', short)]
+        result = self.call()
+        self.assertIn('already directly references', result['message'])
         self.doc.InsertImportedFeature.assert_not_called()
 
     def test_wrong_document_cannot_insert(self):
