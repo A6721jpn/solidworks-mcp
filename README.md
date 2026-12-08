@@ -202,7 +202,13 @@ Reconnect the MCP host after updating to refresh its advertised tool list.
 | `list_faces` / `list_edges` / `list_vertices` / `list_bodies` | Topology with types, sizes, and selection indices. Filterable by surface type, area, normal direction, curve type, length. |
 | `get_mass_properties` / `get_bounding_box` / `measure` | Numbers to check the geometry against. |
 | `check_errors` | What SOLIDWORKS thinks is wrong — see below. |
-| `set_view` | Named view plus zoom-to-fit. |
+| `set_view` | Set a named view, or read and apply an orthographic camera on parts and assemblies. |
+
+To compare two models that use the same origin and axes:
+
+1. In the first model, call `set_view` with `{"view":"current"}`. Keep the returned `data.camera` object.
+2. In the second model, pass that object as the only `camera` argument to `set_view`. The tool checks the resulting orientation, zoom, and pan.
+3. For both screenshots, use `capture_screenshot` with `{"view":"current","zoom_to_fit":false,"width_px":1500}`. Keep the viewport size unchanged so the same physical length spans the same number of pixels.
 
 ### Assemblies
 `list_components`, `insert_component`, `add_mate`, `list_mates`,

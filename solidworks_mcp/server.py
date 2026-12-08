@@ -155,7 +155,7 @@ def compact_numbers(obj: Any) -> Any:
             return 0.0
         return float(f"{obj:.6g}")
     if isinstance(obj, dict):
-        return {k: v if k == "pose" else compact_numbers(v) for k, v in obj.items()}
+        return {k: v if k in {"pose", "camera"} else compact_numbers(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [compact_numbers(v) for v in obj]
     return obj
