@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import io
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ from .sw_core import (
     clear_selection,
     component_transform,
     document_type,
+    double_array,
     empty_variant,
     enumerate_edges,
     enumerate_faces,
@@ -55,6 +57,7 @@ from .sw_core import (
     SELECTION_SCHEMA,
     tool,
     to_deg,
+    to_m,
     to_mm,
     value,
     whats_wrong,
@@ -573,17 +576,93 @@ def check_errors(args: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
+def _checked_camera(camera: Any) -> dict[str, Any]:
+    if not isinstance(camera, dict) or set(camera) != {'rotation', 'scale', 'translation_mm'}:
+        raise ValueError('camera requires rotation, scale and translation_mm.')
+    rotation, scale, pan = camera['rotation'], camera['scale'], camera['translation_mm']
+    if not isinstance(rotation, list) or len(rotation) != 9 or not isinstance(pan, list) or len(pan) != 3:
+        raise ValueError('Expected 9 rotation coefficients and 3 translations in mm.')
+    if not all(type(x) in (int, float) and math.isfinite(x) for x in (*rotation, scale, *pan)) or scale <= 0:
+        raise ValueError('Camera values must be finite numbers and scale must be positive.')
+    rows = rotation[:3], rotation[3:6], rotation[6:]
+    for i, row in enumerate(rows):
+        for j in range(i + 1):
+            if abs(sum(a*b for a, b in zip(row, rows[j])) - int(i == j)) > 1e-8:
+                raise ValueError('Camera rotation must be orthonormal.')
+    a,b,c,d,e,f,g,h,i = rotation
+    if a*(e*i-f*h) - b*(d*i-f*g) + c*(d*h-e*g) <= 0:
+        raise ValueError('Camera rotation must be right-handed.')
+    return camera
+
+
+def _read_camera(view: Any) -> dict[str, Any]:
+    if value(view, 'HasPerspective') != 0:
+        raise ValueError('Only orthographic model views can be matched.')
+    return _checked_camera({'rotation': list(value(value(view, 'Orientation3'), 'ArrayData')[:9]),
+                            'scale': value(view, 'Scale2'),
+                            'translation_mm': [to_mm(x) for x in value(value(view, 'Translation3'), 'ArrayData')]})
+
+
+def _apply_camera(view: Any, doc: Any, mu: Any, camera: dict[str, Any]) -> dict[str, Any]:
+    orientation = mu.CreateTransform(double_array(camera['rotation'] + [0, 0, 0, 1, 0, 0, 0]))
+    pan = mu.CreateVector(double_array([to_m(x) for x in camera['translation_mm']]))
+    if orientation is None or pan is None:
+        raise RuntimeError('SOLIDWORKS could not create the camera transform or translation.')
+    view.Orientation3 = orientation
+    view.Scale2 = camera['scale']
+    view.Translation3 = pan
+    invoke_no_arg(doc, 'GraphicsRedraw2')
+    actual = _read_camera(view)
+    if (not math.isclose(actual['scale'], camera['scale'], rel_tol=1e-9)
+            or any(abs(a-b) > tol for key, tol in [('rotation', 1e-7), ('translation_mm', 1e-6)]
+                   for a, b in zip(actual[key], camera[key]))):
+        raise RuntimeError('SOLIDWORKS camera readback differs from the requested camera.')
+    return actual
+
+
+_CAMERA_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['rotation','scale','translation_mm'],
+                  'properties': {'rotation': {'type': 'array', 'minItems': 9, 'maxItems': 9, 'items': {'type':'number'}},
+                                 'scale': {'type': 'number', 'exclusiveMinimum': 0},
+                                 'translation_mm': {'type': 'array', 'minItems': 3, 'maxItems': 3, 'items': {'type':'number'}}}}
+
+
 @tool(
     "set_view",
-    "Orient the graphics area to a named view and optionally zoom to fit. View only; no geometry changes.",
+    "Orient to a named view, or use view='current' alone to read a reusable orthographic part/assembly camera. "
+    "Pass its camera object alone on another model to apply and verify the same orientation, scale and pan. "
+    "Capture both with capture_screenshot(view='current', zoom_to_fit=false) at the same viewport and output size.",
     {
-        "view": {"type": "string", "enum": sorted(NAMED_VIEWS), "default": "isometric"},
+        "view": {"type": "string", "enum": sorted(NAMED_VIEWS) + ['current']},
+        "camera": _CAMERA_SCHEMA,
         "zoom_to_fit": {"type": "boolean", "default": True},
         "shaded_with_edges": {"type": "boolean", "default": True},
     },
 )
 def set_view(args: dict[str, Any]) -> dict[str, Any]:
-    _, doc = active_document()
+    app, doc = active_document()
+    if args.get('view') == 'current' or 'camera' in args:
+        if set(args) not in ({'view'}, {'camera'}):
+            return result(False, "Supply view='current' alone, or camera alone, without fit or shading options.")
+        if document_type(doc) not in (1, 2):
+            return result(False, 'Camera matching requires an active part or assembly.')
+        try:
+            view = value(doc, 'ActiveView')
+            before = _read_camera(view)
+            if 'camera' not in args:
+                return result(True, 'Read the orthographic camera.', camera=before)
+            wanted = _checked_camera(args['camera'])
+            mu = flag_methods(value(flag_methods(app, 'GetMathUtility'), 'GetMathUtility'), 'CreateTransform', 'CreateVector')
+        except Exception as exc:
+            return result(False, f'Camera not changed: {exc}')
+        try:
+            actual = _apply_camera(view, doc, mu, wanted)
+        except Exception as exc:
+            try:
+                _apply_camera(view, doc, mu, before)
+            except Exception as restore_error:
+                return result(False, f'Camera apply failed: {exc}. Restoration could not be verified: {restore_error}')
+            return result(False, f'Camera apply failed: {exc}. Restored the previous camera.')
+        return result(True, 'Applied and verified the orthographic camera.', camera=actual)
     view = str(args.get("view", "isometric"))
     _orient(doc, view)
     if bool(args.get("shaded_with_edges", True)):
