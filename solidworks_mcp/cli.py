@@ -20,7 +20,21 @@ def main() -> int:
     lint = commands.add_parser("lint-documents", help="Check live document window cleanup without changing CAD")
     lint.add_argument("--arguments-file", type=Path, help="JSON with baseline_document_keys and keep")
     lint.add_argument("--workspace-root", help="Workspace used to identify disposable paths under scratch/")
+    seams = commands.add_parser("lint-seams", help="Check required G1/G2 seams in a saved native part")
+    seams.add_argument("model", type=Path, help="Saved SLDPRT file to verify from disk")
+    seams.add_argument("--arguments-file", type=Path, required=True, help="JSON specifying required seams and tolerances")
     args = parser.parse_args()
+    if args.command == "lint-seams":
+        from .sw_seam_gate import check_saved_seams
+
+        try:
+            spec = json.loads(args.arguments_file.read_text(encoding="utf-8-sig"))
+            payload = check_saved_seams(args.model, spec)
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+        return 0 if payload["ok"] else 1
     if args.command == "list":
         payload = [tool.model_dump(exclude_none=True) for tool in TOOLS]
         ok = True
