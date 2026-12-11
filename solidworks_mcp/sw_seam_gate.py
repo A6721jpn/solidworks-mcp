@@ -161,16 +161,22 @@ def _closest_mm(entity, query):
     return np.array(closest[:3])*1000
 
 
-def _edge_tangent(edge, point, tolerance):
-    curve = flag_methods(value(edge, "GetCurve"), "GetClosestPointOn", "Evaluate2")
-    closest = curve.GetClosestPointOn(*map(float, point/1000))
-    if closest is None or len(closest) < 4 or not isfinite(closest[3]):
-        raise ValueError("SolidWorks returned an invalid shared-edge parameter.")
-    data = np.asarray(curve.Evaluate2(closest[3], 1))
-    if (data.shape != (6,) or not np.all(np.isfinite(data)) or
-            np.linalg.norm(data[:3]*1000-point) > tolerance):
-        raise ValueError("SolidWorks could not evaluate the tangent at the shared edge.")
-    return _unit(data[3:])
+def _edge_tangent(edge, point, locations, tolerance):
+    nearby = sorted((p-point for p in locations if np.any(p != point)), key=np.linalg.norm)
+    for delta in nearby:
+        direction = _unit(delta)
+        tangents = []
+        for step in (tolerance, tolerance/2):
+            a = _closest_mm(edge, point-step*direction)-point
+            b = _closest_mm(edge, point+step*direction)-point
+            if min(np.linalg.norm(a), np.linalg.norm(b)) < step/100 or a @ b >= 0:
+                break
+            if max(np.linalg.norm(a), np.linalg.norm(b)) > 2*step:
+                break
+            tangents.append(_unit(b-a))
+        if len(tangents) == 2 and np.linalg.norm(tangents[0]-tangents[1]) < 1e-4:
+            return tangents[-1]
+    raise ValueError("Could not determine a stable local tangent on the trimmed shared edge.")
 
 
 def _face_profile(face, point, tangent, spec, tolerance):
@@ -206,8 +212,8 @@ def _face_profile(face, point, tangent, spec, tolerance):
     return locations, values
 
 
-def _interior_profile(edge, faces, point, spec, tolerance):
-    tangent = _edge_tangent(edge, point, tolerance)
+def _interior_profile(edge, faces, point, locations, spec, tolerance):
+    tangent = _edge_tangent(edge, point, locations, tolerance)
     profiles = [(index, profile) for index, face in enumerate(faces)
                 if (profile := _face_profile(face, point, tangent, spec, tolerance)) is not None]
     if len(profiles) != 1:
@@ -254,7 +260,7 @@ def _report(app, doc, requests):
                           "curvature_jump_per_mm": curvature, "passed": passed}
                 if interior is not None:
                     try:
-                        index, profile = _interior_profile(edge, faces, point, interior, position)
+                        index, profile = _interior_profile(edge, faces, point, locations, interior, position)
                         if profile_face is not None and index != profile_face:
                             raise ValueError("Interior sampling switches faces along the seam.")
                         profile_face = index

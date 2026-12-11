@@ -63,6 +63,8 @@ To measure the shape immediately inside a seam, add `interior` to that seam in
 Set `direction` in model coordinates toward the adjacent face to inspect. At
 each seam point, the command projects the offsets across the edge onto that
 face and measures signed normal curvature from the seam through those samples.
+Use seam points far enough from the edge endpoints to sample a local tangent
+on both sides of each point.
 Offsets must increase by more than twice the seam's position tolerance, starting
 from zero. A missing or ambiguous face makes the seam unmeasured. The peak is
 the largest sampled absolute curvature. Waviness is the total backtracking in
