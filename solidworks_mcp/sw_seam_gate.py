@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from itertools import combinations
 from math import isfinite
+from os import link
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 
 import numpy as np
 from pywintypes import com_error
@@ -27,6 +29,37 @@ def _positive(number, label):
     return result
 
 
+class InteriorCheck(NamedTuple):
+    direction: np.ndarray
+    offsets: np.ndarray
+    peak_limit: float
+    waviness_limit: float
+
+
+def _unit(vector):
+    length = np.linalg.norm(vector)
+    if not isfinite(length) or length <= 1e-10:
+        raise ValueError("Cannot determine a surface section direction.")
+    return vector / length
+
+
+def _interior_request(spec, position):
+    fields = {"direction", "offsets_mm", "peak_curvature_limit_per_mm", "waviness_limit_per_mm"}
+    if not isinstance(spec, dict) or spec.keys() != fields:
+        raise ValueError("Interior checks require direction, offsets_mm, peak_curvature_limit_per_mm and waviness_limit_per_mm.")
+    direction, offsets = spec["direction"], spec["offsets_mm"]
+    if not isinstance(direction, list) or len(direction) != 3:
+        raise ValueError("Interior direction must be a 3D vector pointing into the face to inspect.")
+    if not isinstance(offsets, list) or len(offsets) < 2:
+        raise ValueError("Specify at least two interior offsets.")
+    direction = _unit(np.array([_number(x, "direction component") for x in direction]))
+    offsets = np.array([_positive(x, "interior offset") for x in offsets])
+    if np.any(np.diff(offsets, prepend=0.) <= 2 * position):
+        raise ValueError("Interior offsets must increase by more than twice the position tolerance.")
+    return InteriorCheck(direction, offsets, _positive(spec["peak_curvature_limit_per_mm"], "peak curvature limit"),
+                         _positive(spec["waviness_limit_per_mm"], "waviness limit"))
+
+
 def _requests(spec):
     if not isinstance(spec, dict) or set(spec) != {"seams"}:
         raise ValueError("The arguments file must contain a seams array.")
@@ -34,7 +67,8 @@ def _requests(spec):
     if not isinstance(seams, list) or not seams:
         raise ValueError("Specify at least one required seam.")
     names = set()
-    allowed = {"name", "points_mm", "continuity", "position_tolerance_mm", "angle_tolerance_deg", "curvature_tolerance_per_mm"}
+    allowed = {"name", "points_mm", "continuity", "position_tolerance_mm", "angle_tolerance_deg",
+               "curvature_tolerance_per_mm", "interior"}
     for seam in seams:
         if not isinstance(seam, dict) or seam.keys() - allowed:
             raise ValueError("Each seam must specify its name, points, continuity and tolerances.")
@@ -58,7 +92,8 @@ def _requests(spec):
         points = np.array([[_number(x, "point coordinate") for x in p] for p in points])
         if any(np.linalg.norm(a-b) <= position*2 for a, b in combinations(points, 2)):
             raise ValueError(f"{name}: sample points must be more than twice the position tolerance apart.")
-        yield name, points, continuity, position, angle, curvature
+        interior = _interior_request(seam["interior"], position) if "interior" in seam else None
+        yield name, points, continuity, position, angle, curvature, interior
 
 
 def _match(app, candidates, points, tolerance):
@@ -119,13 +154,89 @@ def _measure(faces, point, need_curvature):
     return float(angle), float(max(abs(np.linalg.eigvalsh(delta))))
 
 
+def _closest_mm(entity, query):
+    closest = flag_methods(entity, "GetClosestPointOn").GetClosestPointOn(*map(float, query/1000))
+    if closest is None or len(closest) < 3 or not np.all(np.isfinite(closest[:3])):
+        raise ValueError("SolidWorks returned an invalid closest point.")
+    return np.array(closest[:3])*1000
+
+
+def _edge_tangent(edge, point, locations, tolerance):
+    nearby = sorted((p-point for p in locations if np.any(p != point)), key=np.linalg.norm)
+    for delta in nearby:
+        direction = _unit(delta)
+        tangents = []
+        for step in (tolerance, tolerance/2):
+            a = _closest_mm(edge, point-step*direction)-point
+            b = _closest_mm(edge, point+step*direction)-point
+            if min(np.linalg.norm(a), np.linalg.norm(b)) < step/100 or a @ b >= 0:
+                break
+            if max(np.linalg.norm(a), np.linalg.norm(b)) > 2*step:
+                break
+            tangents.append(_unit(b-a))
+        if len(tangents) == 2 and np.linalg.norm(tangents[0]-tangents[1]) < 1e-4:
+            return tangents[-1]
+    raise ValueError("Could not determine a stable local tangent on the trimmed shared edge.")
+
+
+def _face_profile(face, point, tangent, spec, tolerance):
+    normal, curvature = _surface_curvature(face, point, True)
+    direction = _unit(np.cross(tangent, normal))
+    alignment = float(direction @ spec.direction)
+    if abs(alignment) <= 1e-8:
+        return None
+    direction *= np.sign(alignment)
+    surface = value(face, "GetSurface")
+    boundaries = as_list(value(face, "GetEdges"))
+    locations = [point]
+    progress = 0.
+    for offset in spec.offsets:
+        query = point + offset * direction
+        support = _closest_mm(surface, query)
+        trimmed = _closest_mm(face, query)
+        advance = float((trimmed-point) @ direction)
+        # A projection onto the underlying surface is only valid for this
+        # section if it lies inside the trimmed face and advances from the seam.
+        if (np.linalg.norm(support-trimmed) > tolerance or advance <= progress + tolerance or
+                any(np.linalg.norm(_closest_mm(edge, trimmed)-trimmed) <= tolerance for edge in boundaries)):
+            break
+        locations.append(trimmed)
+        progress = advance
+    if len(locations) == 1:
+        return None
+    values = [float(direction @ curvature @ direction)]
+    for location in locations[1:]:
+        normal, curvature = _surface_curvature(face, location, True)
+        section = _unit(direction - (direction @ normal)*normal)
+        values.append(float(section @ curvature @ section))
+    return locations, values
+
+
+def _interior_profile(edge, faces, point, locations, spec, tolerance):
+    tangent = _edge_tangent(edge, point, locations, tolerance)
+    profiles = [(index, profile) for index, face in enumerate(faces)
+                if (profile := _face_profile(face, point, tangent, spec, tolerance)) is not None]
+    if len(profiles) != 1:
+        raise ValueError("Interior samples must resolve inside exactly one of the two trimmed faces.")
+    face_index, (locations, values) = profiles[0]
+    if len(locations) != len(spec.offsets)+1:
+        raise ValueError(f"Offset {spec.offsets[len(locations)-1]:g} mm leaves the trimmed face or stops advancing.")
+    peak = float(np.max(np.abs(values)))
+    waviness = float(max(0., (np.abs(np.diff(values)).sum() - abs(values[-1]-values[0])) / 2))
+    samples = [{"offset_mm": float(offset), "point_mm": location.tolist(), "normal_curvature_per_mm": k}
+               for offset, location, k in zip(np.insert(spec.offsets, 0, 0.), locations, values)]
+    return face_index, {"samples": samples, "peak_curvature_per_mm": peak, "waviness_per_mm": waviness,
+                        "peak_curvature_limit_per_mm": spec.peak_limit, "waviness_limit_per_mm": spec.waviness_limit,
+                        "passed": peak <= spec.peak_limit and waviness <= spec.waviness_limit}
+
+
 def _report(app, doc, requests):
     candidates = []
     for body in as_list(flag_methods(doc, "GetBodies2").GetBodies2(0, False)):
         for face in as_list(value(body, "GetFaces")):
             candidates.append((face, np.array(value(face, "GetBox"))*1000))
     rows = []
-    for name, points, continuity, position, angle_limit, curvature_limit in requests:
+    for name, points, continuity, position, angle_limit, curvature_limit, interior in requests:
         row = {"name": name, "continuity": continuity, "status": "unmeasured",
                "angle_tolerance_deg": angle_limit, "curvature_tolerance_per_mm": curvature_limit,
                "position_tolerance_mm": position, "requested_points_mm": points.tolist(), "samples": []}
@@ -139,17 +250,29 @@ def _report(app, doc, requests):
         if len(faces) != 2 or any(f is None for f in faces) or app.IsSame(*faces) == 1:
             row["reason"] = "edge does not have two distinct incident faces"
             continue
+        profile_face = None
         for point in locations:
             try:
                 angle, curvature = _measure(faces, point, continuity == "G2")
                 passed = angle <= angle_limit and (continuity == "G1" or
                          (curvature is not None and curvature <= curvature_limit))
-                row["samples"].append({"point_mm": point.tolist(), "angle_deg": angle,
-                                       "curvature_jump_per_mm": curvature, "passed": passed})
+                sample = {"point_mm": point.tolist(), "angle_deg": angle,
+                          "curvature_jump_per_mm": curvature, "passed": passed}
+                if interior is not None:
+                    try:
+                        index, profile = _interior_profile(edge, faces, point, locations, interior, position)
+                        if profile_face is not None and index != profile_face:
+                            raise ValueError("Interior sampling switches faces along the seam.")
+                        profile_face = index
+                    except (ValueError, np.linalg.LinAlgError, com_error) as exc:
+                        profile = {"error": str(exc), "passed": False}
+                    sample["interior"] = profile
+                    sample["passed"] = passed and profile["passed"]
+                row["samples"].append(sample)
             except (ValueError, np.linalg.LinAlgError, com_error) as exc:
                 row["samples"].append({"point_mm": point.tolist(), "error": str(exc), "passed": False})
         samples = row["samples"]
-        row["status"] = ("unmeasured" if any("error" in s for s in samples) else
+        row["status"] = ("unmeasured" if any("error" in s or "error" in s.get("interior", {}) for s in samples) else
                          "pass" if all(s["passed"] for s in samples) else "fail")
     return rows
 
@@ -181,3 +304,20 @@ def check_saved_seams(path: Path, spec: dict) -> dict:
                     raise RuntimeError("The verification copy did not close.")
     return {"ok": all(row["status"] == "pass" for row in rows), "model": str(path),
             "configuration": configuration, "seams": rows}
+
+
+def deliver_part(source: Path, destination: Path, spec: dict) -> dict:
+    source = source.expanduser().resolve()
+    destination = destination.expanduser()
+    destination = destination.parent.resolve() / destination.name
+    if source.suffix.lower() != ".sldprt" or not source.is_file() or destination.suffix.lower() != ".sldprt":
+        raise ValueError("Supply a saved .SLDPRT source and a .SLDPRT delivery path.")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"Delivery path already exists: {destination}")
+    with TemporaryDirectory(prefix="sw-delivery-", dir=destination.parent) as directory:
+        staged = Path(directory) / destination.name
+        copyfile(source, staged)
+        report = check_saved_seams(staged, spec)
+        if report["ok"]:
+            link(staged, destination)
+    return {**report, "model": str(source), "destination": str(destination), "delivered": report["ok"]}
