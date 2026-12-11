@@ -37,6 +37,41 @@ The JSON result identifies failed and unmeasured seams with their measurements
 when available. Exit `0` means all seams passed, `1` means a required seam
 failed or was unmeasured, and `2` means the command could not run the check.
 
+### Required checks during part delivery
+
+Use `python -m solidworks_mcp.cli deliver-part part.SLDPRT released/part.SLDPRT --arguments-file seams.json`
+to check and deliver in one command. Put this command at the point in the
+delivery workflow that copies the saved part into its release directory. It
+publishes the checked snapshot only when all required samples pass. The release
+directory must already exist and support hard links for atomic publication. The
+command leaves an existing destination untouched. The exit codes are the same
+as for `lint-seams`. When the checks run, the JSON adds `destination` and
+`delivered`.
+
+To measure the shape immediately inside a seam, add `interior` to that seam in
+`seams.json`:
+
+```json
+{
+  "direction": [1.0, 0.0, 0.0],
+  "offsets_mm": [0.1, 0.25, 0.5, 1.0],
+  "peak_curvature_limit_per_mm": 0.15,
+  "waviness_limit_per_mm": 0.05
+}
+```
+
+Set `direction` in model coordinates toward the adjacent face to inspect. At
+each seam point, the command projects the offsets across the edge onto that
+face and measures signed normal curvature from the seam through those samples.
+Use seam points far enough from the edge endpoints to sample a local tangent
+on both sides of each point.
+Offsets must increase by more than twice the seam's position tolerance, starting
+from zero. A missing or ambiguous face makes the seam unmeasured. The peak is
+the largest sampled absolute curvature. Waviness is the total backtracking in
+signed curvature, calculated as half the difference between total variation and
+the absolute change from the first to last sample. A monotone series therefore
+has zero waviness. Choose offsets and limits for the part and feature scale.
+
 ## Modified upstream files
 
 | File | Changes |

@@ -21,15 +21,19 @@ def main() -> int:
     lint.add_argument("--arguments-file", type=Path, help="JSON with baseline_document_keys and keep")
     lint.add_argument("--workspace-root", help="Workspace used to identify disposable paths under scratch/")
     seams = commands.add_parser("lint-seams", help="Check required G1/G2 seams in a saved native part")
-    seams.add_argument("model", type=Path, help="Saved SLDPRT file to verify from disk")
-    seams.add_argument("--arguments-file", type=Path, required=True, help="JSON specifying required seams and tolerances")
+    delivery = commands.add_parser("deliver-part", help="Publish a saved part after its required seam checks pass")
+    for command in (seams, delivery):
+        command.add_argument("model", type=Path, help="Saved SLDPRT file to verify from disk")
+        command.add_argument("--arguments-file", type=Path, required=True, help="JSON specifying required seams and tolerances")
+    delivery.add_argument("destination", type=Path, help="New SLDPRT path in an existing delivery directory")
     args = parser.parse_args()
-    if args.command == "lint-seams":
-        from .sw_seam_gate import check_saved_seams
+    if args.command in ("lint-seams", "deliver-part"):
+        from .sw_seam_gate import check_saved_seams, deliver_part
 
         try:
             spec = json.loads(args.arguments_file.read_text(encoding="utf-8-sig"))
-            payload = check_saved_seams(args.model, spec)
+            payload = (deliver_part(args.model, args.destination, spec) if args.command == "deliver-part"
+                       else check_saved_seams(args.model, spec))
         except Exception as exc:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             return 2
