@@ -23,8 +23,9 @@ def _spec(offsets=(.25, .5, .75), peak=.2, waviness=.03):
 
 
 def _report(shape, spec, limit=1.):
-    curve = SimpleNamespace(Evaluate2=lambda t, n: (0, t, 0, 0, 1, 0))
-    edge = SimpleNamespace(GetClosestPointOn=lambda x, y, z: (0, y, 0, y, 0), GetCurve=lambda: curve)
+    curve = SimpleNamespace(GetClosestPointOn=lambda x, y, z: (0, y, 0, y, 0),
+                            Evaluate2=lambda t, n: (0, t, 0, 0, 1, 0))
+    edge = SimpleNamespace(GetClosestPointOn=lambda x, y, z: (0, y, 0, y+.1, 0), GetCurve=lambda: curve)
 
     def face(sign, evaluate):
         surface = SimpleNamespace(

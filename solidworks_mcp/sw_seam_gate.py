@@ -162,10 +162,10 @@ def _closest_mm(entity, query):
 
 
 def _edge_tangent(edge, point, tolerance):
-    closest = flag_methods(edge, "GetClosestPointOn").GetClosestPointOn(*map(float, point/1000))
+    curve = flag_methods(value(edge, "GetCurve"), "GetClosestPointOn", "Evaluate2")
+    closest = curve.GetClosestPointOn(*map(float, point/1000))
     if closest is None or len(closest) < 4 or not isfinite(closest[3]):
         raise ValueError("SolidWorks returned an invalid shared-edge parameter.")
-    curve = flag_methods(value(edge, "GetCurve"), "Evaluate2")
     data = np.asarray(curve.Evaluate2(closest[3], 1))
     if (data.shape != (6,) or not np.all(np.isfinite(data)) or
             np.linalg.norm(data[:3]*1000-point) > tolerance):
