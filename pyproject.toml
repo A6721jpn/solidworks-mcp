@@ -32,6 +32,7 @@ dependencies = [
     "mcp>=1.29,<2",
     "pywin32>=306",
     "pillow>=10",
+    "numpy>=1.24",
 ]
 
 [project.scripts]

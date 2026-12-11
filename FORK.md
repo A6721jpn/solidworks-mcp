@@ -24,6 +24,19 @@ GitHub currently identifies `Slacker-LLC/solidworks-mcp` as this fork's parent.
 - A local CLI shares the MCP dispatcher and serializes concurrent operations.
 - Project-local coverage audit tools support tracking CAD operation coverage.
 
+### Saved part seam checks
+
+Run `python -m solidworks_mcp.cli lint-seams part.SLDPRT --arguments-file seams.json`
+with SOLIDWORKS running. The command reads a temporary copy of the saved part.
+The top-level `seams` array defines the required joins. Give each join a unique
+`name`, at least three distinct `points_mm` along the same shared edge, and
+`continuity` (`G1` or `G2`). Set `position_tolerance_mm` and `angle_tolerance_deg`
+for each join. For G2, also set `curvature_tolerance_per_mm`.
+
+The JSON result identifies failed and unmeasured seams with their measurements
+when available. Exit `0` means all seams passed, `1` means a required seam
+failed or was unmeasured, and `2` means the command could not run the check.
+
 ## Modified upstream files
 
 | File | Changes |
