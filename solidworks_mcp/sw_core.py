@@ -519,6 +519,20 @@ def resolve_ref(doc: Any, ref: str) -> Any:
     return obj
 
 
+class _CollectionReader(win32com.client.dynamic.CDispatch):
+    """pywin32 normally asks every returned COM object for type information."""
+
+    def _wrap_dispatch_(self, ob, userName=None, returnCLSID=None):
+        return win32com.client.dynamic.DumbDispatch(ob, userName, createClass=_CollectionReader)
+
+
+def collection_reader(obj: Any) -> Any:
+    """Read known properties by name, keeping method flags local to each proxy."""
+    if type(obj) is win32com.client.dynamic.CDispatch:
+        return win32com.client.dynamic.Dispatch(obj, createClass=_CollectionReader)
+    return obj
+
+
 def as_list(com_array: Any) -> list[Any]:
     """Normalise the several shapes SOLIDWORKS uses for 'array or nothing'."""
     if com_array is None:
@@ -733,7 +747,7 @@ def find_feature(doc: Any, name: str) -> Any | None:
 
 def reference_names(doc: Any, *types: str) -> dict[str, list[str]]:
     by_type: dict[str, list[str]] = {kind: [] for kind in types}
-    for feature in _walk_features(doc):
+    for feature in _walk_features(collection_reader(doc)):
         kind = str(feature_property(feature, "GetTypeName2", ""))
         if kind in by_type:
             name = str(feature_property(feature, "Name", ""))
@@ -1103,6 +1117,12 @@ def rotate_vector(vector: Sequence[float], matrix: Sequence[float] | None) -> li
     ]
 
 
+def _in_range(number: float | None, minimum: float | None, maximum: float | None = None) -> bool:
+    low = number if number is not None else 0.0
+    high = number if number is not None else 1e18
+    return (minimum is None or low >= minimum) and (maximum is None or high <= maximum)
+
+
 def _face_area(face: Any) -> float | None:
     try:
         return round(float(value(face, "GetArea")) * 1_000_000.0, 4)
@@ -1129,24 +1149,30 @@ def scan_faces(
     total = matched = 0
     refs = _ref_context(doc)
     for body_index, (body, body_name, matrix) in enumerate(iter_body_context(doc)):
+        if page is not None:
+            body = collection_reader(body)
         for face in as_list(safe(body, "GetFaces")):
             index = total
             total += 1
             if min_area_mm2 is not None:
                 area = _face_area(face)
-                if not ((area or 0.0) >= min_area_mm2):
+                if not _in_range(area, min_area_mm2):
                     continue
             if normal:
                 outward = _face_normal(face, matrix)
-                if not outward or not (abs(sum(a * b for a, b in zip(outward, normal)) - 1.0) <= tolerance):
+                if not outward:
+                    continue
+                aligned = abs(sum(a * b for a, b in zip(outward, normal)) - 1.0) <= tolerance
+                if not aligned:
                     continue
             if surface_type:
                 surface = safe(face, "GetSurface")
                 identity = _geometry_identity(surface)
                 if identity is None or SURFACE_TYPES.get(identity, f"type_{identity}") != surface_type:
                     continue
+            on_page = page is None or matched in page
             matched += 1
-            if page is not None and matched - 1 not in page:
+            if not on_page:
                 continue
             entry: dict[str, Any] = {"index": index, "body_index": body_index, "body": body_name, "_obj": face}
             box = safe(face, "GetBox")
@@ -1224,6 +1250,8 @@ def scan_edges(
     refs = _ref_context(doc)
     filter_length = min_length_mm is not None or max_length_mm is not None
     for body_index, (body, body_name, matrix) in enumerate(iter_body_context(doc)):
+        if page is not None:
+            body = collection_reader(body)
         for edge in as_list(safe(body, "GetEdges")):
             index = total
             total += 1
@@ -1234,9 +1262,7 @@ def scan_edges(
                 continue
             interval = _edge_interval(edge) if curve is not None and (on_page or filter_length) else None
             length = _edge_length(curve, interval)
-            if min_length_mm is not None and not ((length or 0.0) >= min_length_mm):
-                continue
-            if max_length_mm is not None and not ((length if length is not None else 1e18) <= max_length_mm):
+            if not _in_range(length, min_length_mm, max_length_mm):
                 continue
             matched += 1
             if not on_page:
@@ -1717,7 +1743,8 @@ def require_selection(doc: Any, spec: dict[str, Any] | None, mark: int = 0, appe
 def whats_wrong(doc: Any) -> list[dict[str, Any]]:
     problems: list[dict[str, Any]] = []
     try:
-        outcome = flag_methods(doc.Extension, "GetWhatsWrong").GetWhatsWrong(empty_variant(), empty_variant(), empty_variant())
+        ext = flag_methods(doc.Extension, "GetWhatsWrong")
+        outcome = ext.GetWhatsWrong(empty_variant(), empty_variant(), empty_variant())
     except Exception:
         return problems
     if not isinstance(outcome, (list, tuple)) or len(outcome) < 4:

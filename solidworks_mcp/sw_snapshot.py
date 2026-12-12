@@ -35,6 +35,7 @@ from typing import Any
 from .sw_core import (
     active_document,
     byref_long,
+    collection_reader,
     document_info,
     feature_property,
     flag_methods,
@@ -105,8 +106,9 @@ def feature_dimensions(feature: Any) -> dict[str, float | str]:
         display = value(feature, "GetFirstDisplayDimension")
     except Exception:
         return dims
-    if display is not None:
-        flag_methods(feature, "GetNextDisplayDimension")
+    if display is None:
+        return dims
+    flag_methods(feature, "GetNextDisplayDimension")
     guard = 0
     while display is not None and guard < 200:
         guard += 1
@@ -178,7 +180,7 @@ def take_snapshot(
     snapshot: dict[str, Any] = {"doc": document_info(doc), "taken_at": time.time()}
     features_out: list[dict[str, Any]] = []
     hidden = 0
-    objects = iter_feature_objects(doc)
+    objects = iter_feature_objects(collection_reader(doc))
     with_dims = include_dimensions and len(objects) <= _MAX_DIM_FEATURES
     for index, feature in enumerate(objects):
         type_name = str(feature_property(feature, "GetTypeName2", ""))
