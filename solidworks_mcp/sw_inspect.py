@@ -39,8 +39,6 @@ from .sw_core import (
     document_type,
     double_array,
     empty_variant,
-    enumerate_edges,
-    enumerate_faces,
     enumerate_vertices,
     extension,
     flag_methods,
@@ -54,6 +52,8 @@ from .sw_core import (
     require_part,
     result,
     safe,
+    scan_edges,
+    scan_faces,
     SELECTION_SCHEMA,
     tool,
     to_deg,
@@ -111,28 +111,19 @@ def _strip_internal(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 )
 def list_faces(args: dict[str, Any]) -> dict[str, Any]:
     _, doc = active_document()
-    faces = enumerate_faces(doc)
-    total = len(faces)
-
-    wanted_type = args.get("surface_type")
-    if wanted_type:
-        faces = [f for f in faces if f.get("surface_type") == wanted_type]
-    min_area = args.get("min_area_mm2")
-    if min_area is not None:
-        faces = [f for f in faces if f.get("area_mm2", 0.0) >= float(min_area)]
+    page = _page_range(args, 60)
     direction = args.get("normal")
+    target = None
     if direction:
-        tolerance = float(args.get("tolerance", 0.02))
         target = [float(c) for c in direction]
         magnitude = sum(c * c for c in target) ** 0.5 or 1.0
         target = [c / magnitude for c in target]
-        faces = [
-            f for f in faces
-            if f.get("normal") and abs(sum(a * b for a, b in zip(f["normal"], target)) - 1.0) <= tolerance
-        ]
-
-    matched = len(faces)
-    faces, note = _page(faces, args)
+    faces, total, matched = scan_faces(
+        doc, page=page, surface_type=args.get("surface_type"), normal=target,
+        tolerance=float(args.get("tolerance", 0.02)) if target else 0.02,
+        min_area_mm2=_optional_number(args, "min_area_mm2"),
+    )
+    note = _page_note(page, len(faces), matched)
     return result(
         True,
         f"Read {len(faces)} of {matched} matching faces ({total} in model){note}.",
@@ -142,14 +133,20 @@ def list_faces(args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _page(entries: list[dict[str, Any]], args: dict[str, Any], default_limit: int = 60) -> tuple[list[dict[str, Any]], str]:
-    """Page a listing so a 170-face import does not cost 25 KB per look."""
+def _optional_number(args: dict[str, Any], key: str) -> float | None:
+    return float(args[key]) if args.get(key) is not None else None
+
+
+def _page_range(args: dict[str, Any], default_limit: int) -> range:
     offset = max(0, int(args.get("offset", 0) or 0))
     limit = max(1, int(args.get("limit", default_limit) or default_limit))
-    page = entries[offset:offset + limit]
-    if len(page) < len(entries):
-        return page, f", showing {offset}..{offset + len(page) - 1}; use offset/limit or filters for the rest"
-    return page, ""
+    return range(offset, offset + limit)
+
+
+def _page_note(page: range, count: int, matched: int) -> str:
+    if count < matched:
+        return f", showing {page.start}..{page.start + count - 1}; use offset/limit or filters for the rest"
+    return ""
 
 
 @tool(
@@ -170,19 +167,13 @@ def _page(entries: list[dict[str, Any]], args: dict[str, Any], default_limit: in
 )
 def list_edges(args: dict[str, Any]) -> dict[str, Any]:
     _, doc = active_document()
-    edges = enumerate_edges(doc)
-    total = len(edges)
-
-    wanted = args.get("curve_type")
-    if wanted:
-        edges = [e for e in edges if e.get("curve_type") == wanted]
-    if args.get("min_length_mm") is not None:
-        edges = [e for e in edges if e.get("length_mm", 0.0) >= float(args["min_length_mm"])]
-    if args.get("max_length_mm") is not None:
-        edges = [e for e in edges if e.get("length_mm", 1e18) <= float(args["max_length_mm"])]
-
-    matched = len(edges)
-    edges, note = _page(edges, args, 80)
+    page = _page_range(args, 80)
+    edges, total, matched = scan_edges(
+        doc, page=page, curve_type=args.get("curve_type"),
+        min_length_mm=_optional_number(args, "min_length_mm"),
+        max_length_mm=_optional_number(args, "max_length_mm"),
+    )
+    note = _page_note(page, len(edges), matched)
     return result(
         True,
         f"Read {len(edges)} of {matched} matching edges ({total} in model){note}.",
