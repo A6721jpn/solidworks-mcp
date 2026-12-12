@@ -27,12 +27,13 @@ import sys
 import unittest
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from solidworks_mcp import sw_core
+from solidworks_mcp import sw_core, sw_inspect
 
 
 class FakeDispatch:
@@ -245,6 +246,46 @@ class TopologyIndexOrderTests(unittest.TestCase):
         with unittest.mock.patch.object(sw_core, "iter_body_context", return_value=contexts):
             walked = sw_core.iter_face_objects(None)
         self.assertEqual([m for _, m in walked], [None, matrix])
+
+    def test_face_page_filters_in_assembly_space_and_preserves_references(self) -> None:
+        extension = SimpleNamespace(_FlagAsMethod=lambda *_: None, GetPersistReference3=unittest.mock.Mock(
+            side_effect=lambda f: f.key))
+        doc = SimpleNamespace(GetPathName="part", Extension=extension)
+        faces = [SimpleNamespace(key=bytes([i]), Normal=[0, 0, z], GetArea=1e-6,
+                                 GetSurface=SimpleNamespace(Identity=4001))
+                 for i, z in enumerate([1, -1, -1, -1])]
+        flip = [1, 0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, 1]
+        bodies = [(FakeBody(faces[:2], []), "A", None), (FakeBody(faces[2:], []), "B", flip)]
+        with unittest.mock.patch.object(sw_inspect, "active_document", return_value=(None, doc)), \
+             unittest.mock.patch.object(sw_core, "iter_body_context", return_value=bodies), \
+             unittest.mock.patch.object(sw_core, "INCLUDE_REFS", True), \
+             unittest.mock.patch.dict(sw_core._REF_TABLES, clear=True):
+            query = {"normal": [0, 0, 2], "min_area_mm2": 1, "surface_type": "plane", "offset": 1, "limit": 1}
+            data = sw_inspect.list_faces(query)["data"]
+            self.assertEqual((data["total_faces"], data["matched"]), (4, 3))
+            row, = data["faces"]
+            self.assertEqual((row["index"], row["body"], row["normal"]), (2, "B", [0, 0, 1]))
+            extension.GetPersistReference3.assert_called_once_with(faces[2])
+            self.assertEqual(sw_inspect.list_faces({})["data"]["faces"][2]["ref"], row["ref"])
+
+    def test_edge_page_reads_endpoints_only_for_returned_matches(self) -> None:
+        def edge(kind, length):
+            curve = SimpleNamespace(Identity=kind, _FlagAsMethod=lambda *_: None,
+                                    Evaluate=lambda u: [u, 0, 0], GetLength2=lambda *_: length)
+            start = unittest.mock.Mock(spec=[], return_value=SimpleNamespace(GetPoint=[0, 0, 0]))
+            return SimpleNamespace(GetCurve=curve, GetCurveParams3=SimpleNamespace(UMinValue=0, UMaxValue=0.02),
+                                   GetStartVertex=start, GetEndVertex=None)
+
+        edges = [edge(3002, 0.01), edge(3001, 0.01), edge(3001, 0.02), edge(3001, 0.0100000001)]
+        with unittest.mock.patch.object(sw_inspect, "active_document", return_value=(None, None)), \
+             unittest.mock.patch.object(sw_core, "iter_body_context", return_value=[(FakeBody([], edges), "A", None)]):
+            data = sw_inspect.list_edges({"curve_type": "line", "min_length_mm": 10, "max_length_mm": 10,
+                                          "offset": 1, "limit": 1})["data"]
+            self.assertEqual((data["total_edges"], data["matched"]), (4, 2))
+            row, = data["edges"]
+            self.assertEqual((row["index"], row["length_mm"], row["point_mm"]), (3, 10, [10, 0, 0]))
+            self.assertEqual(row["start_mm"], [0, 0, 0])
+            self.assertEqual([edge.GetStartVertex.call_count for edge in edges], [0, 0, 0, 1])
 
 
 class SelectionSpecTests(unittest.TestCase):

@@ -967,22 +967,31 @@ def _point_on(entity: Any, box: Sequence[float] | None, matrix: Sequence[float] 
     return apply_transform(point, matrix)
 
 
-def _edge_point(edge: Any, matrix: Sequence[float] | None = None) -> list[float] | None:
-    """Return a point on an edge.
-
-    IEdge has no GetBox — that is IFace2 only — so evaluate the underlying
-    curve at its mid parameter instead.  This also handles closed circular
-    edges, which have no vertices to average.
-    """
+def _edge_interval(edge: Any) -> tuple[float, float] | None:
     try:
-        curve = value(edge, "GetCurve")
         params = value(edge, "GetCurveParams3")
-        middle = (float(params.UMinValue) + float(params.UMaxValue)) / 2.0
-        point = flag_methods(curve, "Evaluate").Evaluate(middle)
-        if point is not None and len(point) >= 3:
-            return apply_transform([float(point[0]), float(point[1]), float(point[2])], matrix)
+        return float(params.UMinValue), float(params.UMaxValue)
     except Exception:
-        pass
+        return None
+
+
+def _edge_point(edge: Any, matrix: Sequence[float] | None = None) -> list[float] | None:
+    curve = safe(edge, "GetCurve")
+    return _edge_midpoint(edge, matrix, curve, _edge_interval(edge) if curve is not None else None)
+
+
+def _edge_midpoint(
+    edge: Any, matrix: Sequence[float] | None, curve: Any, interval: tuple[float, float] | None,
+) -> list[float] | None:
+    """Evaluate the curve first, since closed circles need not have vertices."""
+    if curve is not None and interval is not None:
+        try:
+            middle = (interval[0] + interval[1]) / 2.0
+            point = flag_methods(curve, "Evaluate").Evaluate(middle)
+            if point is not None and len(point) >= 3:
+                return apply_transform([float(point[0]), float(point[1]), float(point[2])], matrix)
+        except Exception:
+            pass
     # Fall back to the chord midpoint snapped onto the curve.
     try:
         start = value(value(edge, "GetStartVertex"), "GetPoint")
@@ -1028,12 +1037,17 @@ def iter_edge_objects(doc: Any) -> list[tuple[Any, list[float] | None]]:
     ]
 
 
-def _surface_details(surface: Any, matrix: Sequence[float] | None = None) -> dict[str, Any]:
-    details: dict[str, Any] = {}
+def _geometry_identity(geometry: Any) -> int | None:
     try:
-        identity = int(value(surface, "Identity"))
+        return int(value(geometry, "Identity"))
     except Exception:
-        return details
+        return None
+
+
+def _surface_details(
+    surface: Any, identity: int, matrix: Sequence[float] | None,
+) -> dict[str, Any]:
+    details: dict[str, Any] = {}
     details["surface_type"] = SURFACE_TYPES.get(identity, f"type_{identity}")
     try:
         if identity == 4002:  # cylinder: root(3), axis(3), radius
@@ -1076,45 +1090,81 @@ def rotate_vector(vector: Sequence[float], matrix: Sequence[float] | None) -> li
     ]
 
 
-def enumerate_faces(doc: Any) -> list[dict[str, Any]]:
+def _face_area(face: Any) -> float | None:
+    try:
+        return round(float(value(face, "GetArea")) * 1_000_000.0, 4)
+    except Exception:
+        return None
+
+
+def _face_normal(face: Any, matrix: Sequence[float] | None) -> list[float] | None:
+    """Face2.Normal accounts for FaceInSurfaceSense. A plane normal may point the other way."""
+    try:
+        normal = value(face, "Normal")
+        if normal is not None:
+            return [round(v, 6) for v in rotate_vector(normal[:3], matrix)]
+    except Exception:
+        pass
+    return None
+
+
+def scan_faces(
+    doc: Any, *, page: range | None = None, surface_type: str | None = None,
+    min_area_mm2: float | None = None, normal: Sequence[float] | None = None, tolerance: float = 0.02,
+) -> tuple[list[dict[str, Any]], int, int]:
     faces: list[dict[str, Any]] = []
-    index = 0
+    total = matched = 0
     refs = _ref_context(doc)
     for body_index, (body, body_name, matrix) in enumerate(iter_body_context(doc)):
         for face in as_list(safe(body, "GetFaces")):
+            index = total
+            total += 1
+            if min_area_mm2 is not None:
+                area = _face_area(face)
+                if not ((area or 0.0) >= min_area_mm2):
+                    continue
+            if normal:
+                outward = _face_normal(face, matrix)
+                if not outward or not (abs(sum(a * b for a, b in zip(outward, normal)) - 1.0) <= tolerance):
+                    continue
+            if surface_type:
+                surface = safe(face, "GetSurface")
+                identity = _geometry_identity(surface)
+                if identity is None or SURFACE_TYPES.get(identity, f"type_{identity}") != surface_type:
+                    continue
+            matched += 1
+            if page is not None and matched - 1 not in page:
+                continue
             entry: dict[str, Any] = {"index": index, "body_index": body_index, "body": body_name, "_obj": face}
+            box = safe(face, "GetBox")
             _attach_ref(entry, refs, face, "f")
-            point = _point_on(face, safe(face, "GetBox"), matrix)
+            point = _point_on(face, box, matrix)
             if point is not None:
                 entry["point_mm"] = mm_point(point)
                 entry["_point_m"] = point
-            try:
-                entry["area_mm2"] = round(float(value(face, "GetArea")) * 1_000_000.0, 4)
-            except Exception:
-                pass
-            try:
-                normal = value(face, "Normal")
-                if normal is not None:
-                    # Face2.Normal already accounts for FaceInSurfaceSense, so it
-                    # is the outward normal as-is; only the component transform
-                    # still has to be applied.
-                    entry["normal"] = [round(v, 6) for v in rotate_vector(normal[:3], matrix)]
-            except Exception:
-                pass
-            surface = safe(face, "GetSurface")
-            if surface is not None:
-                entry.update(_surface_details(surface, matrix))
+            if min_area_mm2 is None:
+                area = _face_area(face)
+            if area is not None:
+                entry["area_mm2"] = area
+            if not normal:
+                outward = _face_normal(face, matrix)
+            if outward is not None:
+                entry["normal"] = outward
+            if not surface_type:
+                surface = safe(face, "GetSurface")
+                identity = _geometry_identity(surface)
+            if identity is not None:
+                entry.update(_surface_details(surface, identity, matrix))
             faces.append(entry)
-            index += 1
-    return faces
+    return faces, total, matched
 
 
-def _curve_details(curve: Any, matrix: Sequence[float] | None = None) -> dict[str, Any]:
+def enumerate_faces(doc: Any) -> list[dict[str, Any]]:
+    return scan_faces(doc)[0]
+
+
+def _curve_details(curve: Any, identity: int, matrix: Sequence[float] | None) -> dict[str, Any]:
     details: dict[str, Any] = {}
-    try:
-        identity = int(value(curve, "Identity"))
-    except Exception:
-        return details
     details["curve_type"] = CURVE_TYPES.get(identity, f"type_{identity}")
     try:
         if identity == 3002:  # circle: center(3), axis(3), radius
@@ -1143,32 +1193,58 @@ def _edge_endpoints(edge: Any, matrix: Sequence[float] | None = None) -> dict[st
     return endpoints
 
 
-def enumerate_edges(doc: Any) -> list[dict[str, Any]]:
+def _edge_length(curve: Any, interval: tuple[float, float] | None) -> float | None:
+    if interval is None or curve is None:
+        return None
+    try:
+        return round(to_mm(flag_methods(curve, "GetLength2").GetLength2(*interval)), 6)
+    except Exception:
+        return None
+
+
+def scan_edges(
+    doc: Any, *, page: range | None = None, curve_type: str | None = None,
+    min_length_mm: float | None = None, max_length_mm: float | None = None,
+) -> tuple[list[dict[str, Any]], int, int]:
     edges: list[dict[str, Any]] = []
-    index = 0
+    total = matched = 0
     refs = _ref_context(doc)
+    filter_length = min_length_mm is not None or max_length_mm is not None
     for body_index, (body, body_name, matrix) in enumerate(iter_body_context(doc)):
         for edge in as_list(safe(body, "GetEdges")):
+            index = total
+            total += 1
+            on_page = page is None or matched in page
+            curve = safe(edge, "GetCurve") if on_page or curve_type or filter_length else None
+            identity = _geometry_identity(curve) if curve_type or on_page else None
+            if curve_type and (identity is None or CURVE_TYPES.get(identity, f"type_{identity}") != curve_type):
+                continue
+            interval = _edge_interval(edge) if curve is not None and (on_page or filter_length) else None
+            length = _edge_length(curve, interval)
+            if min_length_mm is not None and not ((length or 0.0) >= min_length_mm):
+                continue
+            if max_length_mm is not None and not ((length if length is not None else 1e18) <= max_length_mm):
+                continue
+            matched += 1
+            if not on_page:
+                continue
             entry: dict[str, Any] = {"index": index, "body_index": body_index, "body": body_name, "_obj": edge}
             _attach_ref(entry, refs, edge, "e")
-            point = _edge_point(edge, matrix)
+            point = _edge_midpoint(edge, matrix, curve, interval)
             if point is not None:
                 entry["point_mm"] = mm_point(point)
                 entry["_point_m"] = point
-            curve = safe(edge, "GetCurve")
-            if curve is not None:
-                entry.update(_curve_details(curve, matrix))
-                try:
-                    params = value(edge, "GetCurveParams3")
-                    entry["length_mm"] = round(
-                        to_mm(flag_methods(curve, "GetLength2").GetLength2(params.UMinValue, params.UMaxValue)), 6
-                    )
-                except Exception:
-                    pass
+            if identity is not None:
+                entry.update(_curve_details(curve, identity, matrix))
+            if length is not None:
+                entry["length_mm"] = length
             entry.update(_edge_endpoints(edge, matrix))
             edges.append(entry)
-            index += 1
-    return edges
+    return edges, total, matched
+
+
+def enumerate_edges(doc: Any) -> list[dict[str, Any]]:
+    return scan_edges(doc)[0]
 
 
 def enumerate_vertices(doc: Any) -> list[dict[str, Any]]:
