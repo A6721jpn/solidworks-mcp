@@ -34,6 +34,7 @@ from .sw_core import (
     as_list,
     apply_selection,
     clear_selection,
+    collection_reader,
     enumerate_sketch_segments,
     extension,
     feature_property,
@@ -1193,6 +1194,7 @@ def set_dimension(args: dict[str, Any]) -> dict[str, Any]:
 )
 def list_dimensions(args: dict[str, Any]) -> dict[str, Any]:
     _, doc = active_document(methods=())
+    doc = collection_reader(doc)
     target = args.get("feature_name")
     features = [find_feature(doc, str(target))] if target else iter_feature_objects(doc)
     if target and features[0] is None:

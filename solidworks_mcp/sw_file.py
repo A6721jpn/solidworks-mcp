@@ -33,6 +33,7 @@ from .sw_core import (
     active_document,
     byref_long,
     clear_selection,
+    collection_reader,
     document_info,
     document_type,
     document_path_key,
@@ -116,7 +117,7 @@ def _list_documents(args: dict[str, Any], *, visible_only: bool) -> dict[str, An
         if native_frames():
             raise RuntimeError("SOLIDWORKS has a window but its running COM session could not be reached.")
         return result(True, "SOLIDWORKS is not running.", cad_running=False, documents=[])
-    documents = _open_document_entries(app, _workspace(args), visible_only=visible_only)
+    documents = _open_document_entries(collection_reader(app), _workspace(args), visible_only=visible_only)
     return result(True, f"Read {len(documents)} loaded documents.", cad_running=True, documents=documents)
 
 
