@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -80,6 +82,18 @@ class DiffTests(unittest.TestCase):
 
 
 class CompactTests(unittest.TestCase):
+    def test_cli_catalog_matches_mcp_without_importing_the_sdk(self) -> None:
+        script = (
+            "import sys\n"
+            "from solidworks_mcp.cli import main\n"
+            "status = main()\n"
+            "if 'mcp' in sys.modules: raise RuntimeError('CLI loaded the MCP SDK')\n"
+            "sys.exit(status)\n"
+        )
+        output = subprocess.check_output([sys.executable, "-c", script, "list"], cwd=ROOT)
+        tools = asyncio.run(server.list_tools())
+        self.assertEqual(json.loads(output), [t.model_dump(exclude_none=True) for t in tools])
+
     def test_compact_numbers(self) -> None:
         out = server.compact_numbers({"a": 12.3456789, "b": 0.000123456789, "c": 1e-15, "d": [1.0, 2.5], "e": "x"})
         self.assertEqual(out["a"], 12.346)
