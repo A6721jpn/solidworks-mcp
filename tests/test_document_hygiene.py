@@ -54,6 +54,38 @@ class DocumentToolTests(unittest.TestCase):
         self.assertIs(app.ActiveDoc, active)
         app.CloseDoc.assert_not_called()
 
+    def test_baseline_keeps_visible_and_unsaved_documents_in_full_list_order(self):
+        from solidworks_mcp import sw_file
+
+        visible = document('Visible')
+        hidden = document('Hidden', visible=False)
+        modified = document('Modified', visible=False, dirty=True)
+        both = document('Both', dirty=True)
+        app = app_with(visible, hidden, modified, both)
+        with patch.object(sw_file, 'running_app', return_value=app):
+            full = sw_file.list_open_documents({})
+            self.assertEqual(full, sw_file.list_open_documents({'baseline_only': False}))
+            rows = full['data']['documents']
+            self.assertEqual(len(rows), 4)
+            baseline = sw_file.list_open_documents({'baseline_only': True})['data']['documents']
+            self.assertEqual(baseline, [rows[0], rows[2], rows[3]])
+            modified.GetSaveFlag = False
+            self.assertEqual(sw_file.list_open_documents({'baseline_only': True})['data']['documents'],
+                             [rows[0], rows[3]])
+        self.assertIs(app.ActiveDoc, visible)
+
+    def test_baseline_skips_clean_hidden_metadata_but_requires_a_readable_save_flag(self):
+        from solidworks_mcp import sw_file
+
+        hidden = SimpleNamespace(Visible=False, GetSaveFlag=False)
+        with patch.object(sw_file, 'running_app', return_value=app_with(hidden)):
+            self.assertEqual(sw_file.list_open_documents({'baseline_only': True})['data']['documents'], [])
+            hidden.GetSaveFlag = Mock(spec=[], side_effect=RuntimeError('unreadable'))
+            with self.assertRaisesRegex(RuntimeError, 'unreadable'):
+                sw_file.list_open_documents({'baseline_only': True})
+            with self.assertRaisesRegex(ValueError, 'baseline_only'):
+                sw_file.list_open_documents({'baseline_only': 'false'})
+
     def test_close_verifies_discard_or_hidden_reference_without_saving_other_docs(self):
         from solidworks_mcp import sw_file
 

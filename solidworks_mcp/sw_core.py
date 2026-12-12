@@ -669,14 +669,10 @@ def require_assembly() -> tuple[Any, Any]:
     return app, doc
 
 
-def document_info(doc: Any, *, require_dirty: bool = False) -> dict[str, Any]:
+def document_info(doc: Any, *, dirty: bool | None = None) -> dict[str, Any]:
     doc_type_num = document_type(doc)
-    try:
-        dirty = bool(value(doc, "GetSaveFlag"))
-    except Exception:
-        if require_dirty:
-            raise
-        dirty = False
+    if dirty is None:
+        dirty = bool(safe(doc, "GetSaveFlag", False))
     title = str(value(doc, "GetTitle"))
     path = str(value(doc, "GetPathName") or "")
     return {
