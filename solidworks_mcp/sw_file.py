@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from collections import Counter
 import math
 import re
@@ -64,7 +64,10 @@ def _document_key(key: str) -> str:
     return key if key.startswith("untitled:") else document_path_key(key)
 
 
-def _open_document_entries(app: Any, workspace: Path, *, visible_only: bool = False) -> list[dict[str, Any]]:
+_DocumentScope = Literal["all", "baseline", "visible"]
+
+
+def _open_document_entries(app: Any, workspace: Path, *, scope: _DocumentScope = "all") -> list[dict[str, Any]]:
     active = app.ActiveDoc
     if active is not None:
         flag_methods(app, "IsSame")
@@ -72,9 +75,12 @@ def _open_document_entries(app: Any, workspace: Path, *, visible_only: bool = Fa
     entries = []
     for doc in as_list(value(app, "GetDocuments")):
         visible = bool(value(doc, "Visible"))
-        if visible_only and not visible:
+        if scope == "visible" and not visible:
             continue
-        info = document_info(doc, require_dirty=True)
+        dirty = bool(value(doc, "GetSaveFlag"))
+        if scope == "baseline" and not (visible or dirty):
+            continue
+        info = document_info(doc, dirty=dirty)
         path = Path(info["path"]).resolve() if info["path"] else None
         entries.append({
             **info,
@@ -101,14 +107,24 @@ _WORKSPACE_ARG = {"type": "string", "description": "Workspace root used to ident
 
 @tool(
     "list_open_documents",
-    "List all loaded documents and their window visibility, without activating any document.",
-    {"workspace_root": _WORKSPACE_ARG},
+    "List loaded documents without activating them. By default, include all loaded documents.",
+    {
+        "workspace_root": _WORKSPACE_ARG,
+        "baseline_only": {
+            "type": "boolean", "default": False,
+            "description": "For a pre-work baseline, include only visible documents or those with unsaved "
+                           "changes, including hidden modified references.",
+        },
+    },
 )
 def list_open_documents(args: dict[str, Any]) -> dict[str, Any]:
-    return _list_documents(args, visible_only=False)
+    baseline_only = args.get("baseline_only", False)
+    if not isinstance(baseline_only, bool):
+        raise ValueError("baseline_only must be a boolean.")
+    return _list_documents(args, scope="baseline" if baseline_only else "all")
 
 
-def _list_documents(args: dict[str, Any], *, visible_only: bool) -> dict[str, Any]:
+def _list_documents(args: dict[str, Any], *, scope: _DocumentScope) -> dict[str, Any]:
     try:
         app = running_app()
     except NoRunningSolidWorks:
@@ -117,7 +133,9 @@ def _list_documents(args: dict[str, Any], *, visible_only: bool) -> dict[str, An
         if native_frames():
             raise RuntimeError("SOLIDWORKS has a window but its running COM session could not be reached.")
         return result(True, "SOLIDWORKS is not running.", cad_running=False, documents=[])
-    documents = _open_document_entries(collection_reader(app), _workspace(args), visible_only=visible_only)
+    documents = _open_document_entries(collection_reader(app), _workspace(args), scope=scope)
+    if scope == "baseline":
+        return result(True, f"Read {len(documents)} visible or modified documents.", cad_running=True, documents=documents)
     return result(True, f"Read {len(documents)} loaded documents.", cad_running=True, documents=documents)
 
 
@@ -186,7 +204,7 @@ def lint_open_documents(args: dict[str, Any]) -> dict[str, Any]:
     reasons = {_document_key(item["document_key"]): item["reason"].strip() for item in keep}
     if len(reasons) != len(keep):
         raise ValueError("Each keep document key must be unique.")
-    listed = _list_documents(args, visible_only=True)["data"]
+    listed = _list_documents(args, scope="visible")["data"]
     visible = listed["documents"]
     violations, kept, exempt = [], [], []
 
