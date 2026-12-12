@@ -65,16 +65,17 @@ import math
 import os
 from time import perf_counter
 from contextlib import contextmanager
-from typing import Any
+from functools import cache
+from typing import TYPE_CHECKING, Any
 
 import win32event
 import win32api
 
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
-from mcp.types import ImageContent, TextContent, Tool
+if TYPE_CHECKING:
+    from mcp.server import Server
+    from mcp.types import ImageContent, TextContent, Tool
 
-from .sw_core import HANDLERS, TOOLS, active_document, com_error, document_type, logger, result, running_app
+from .sw_core import HANDLERS, TOOLS as TOOL_SPECS, active_document, com_error, document_type, logger, result, running_app
 
 # Importing these modules is what registers their tools into sw_core.TOOLS.
 from . import sw_file  # noqa: F401
@@ -136,8 +137,6 @@ SCOPED_SKETCH_TOOLS = {
 }
 
 NATIVE_UI_TOOLS = {"inspect_solidworks_ui", "activate_solidworks_window", "cancel_solidworks_command"}
-
-server = Server("solidworks-mcp", instructions=INSTRUCTIONS)
 
 # One SOLIDWORKS session, one COM apartment: serialise tool calls so a slow
 # rebuild cannot interleave with the next call's selection.
@@ -335,6 +334,8 @@ def _volume_unchanged(before: dict[str, Any], after: dict[str, Any]) -> bool:
 
 
 def render(payload: dict[str, Any]) -> list[TextContent | ImageContent]:
+    from mcp.types import ImageContent, TextContent
+
     image_base64 = payload.pop("_image_png_base64", None)
     text = payload.pop("_text", None)
     if text is not None:
@@ -356,20 +357,47 @@ def render(payload: dict[str, Any]) -> list[TextContent | ImageContent]:
     return content
 
 
-@server.list_tools()
+@cache
+def _sdk_tools() -> list[Tool]:
+    from mcp.types import Tool
+
+    return [Tool(**spec._asdict()) for spec in TOOL_SPECS]
+
+
 async def list_tools() -> list[Tool]:
-    return list(TOOLS)
+    return list(_sdk_tools())
 
 
-@server.call_tool()
 async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent | ImageContent]:
     async with COM_LOCK:
         payload = dispatch(name, arguments)
     return render(payload)
 
 
+@cache
+def _mcp_server() -> Server:
+    from mcp.server import Server
+
+    instance = Server("solidworks-mcp", instructions=INSTRUCTIONS)
+    instance.list_tools()(list_tools)
+    instance.call_tool()(call_tool)
+    return instance
+
+
+def __getattr__(name: str) -> Any:
+    """Keep the SDK exports available to embedders without loading them for the CLI."""
+    if name == "server":
+        return _mcp_server()
+    if name == "TOOLS":
+        return _sdk_tools()
+    raise AttributeError(name)
+
+
 async def main() -> None:
-    logger.info("solidworks-mcp (fork) starting with %d tools; compact=%s auto_diff=%s", len(TOOLS), COMPACT, AUTO_DIFF)
+    from mcp.server.stdio import stdio_server
+
+    server = _mcp_server()
+    logger.info("solidworks-mcp (fork) starting with %d tools; compact=%s auto_diff=%s", len(TOOL_SPECS), COMPACT, AUTO_DIFF)
     async with stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from .server import TOOLS, dispatch
+from .server import TOOL_SPECS, dispatch
 
 
 def main() -> int:
@@ -40,7 +40,7 @@ def main() -> int:
         print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
         return 0 if payload["ok"] else 1
     if args.command == "list":
-        payload = [tool.model_dump(exclude_none=True) for tool in TOOLS]
+        payload = [spec._asdict() for spec in TOOL_SPECS]
         ok = True
     else:
         try:

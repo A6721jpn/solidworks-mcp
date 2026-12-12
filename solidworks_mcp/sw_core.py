@@ -33,13 +33,12 @@ import os
 from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 
 import pythoncom
 import pywintypes
 import win32com.client
 import win32com.client.dynamic
-from mcp.types import Tool
 
 
 LOG_PATH = Path(__file__).with_name("server.log")
@@ -182,7 +181,13 @@ def discover_template(kind: str) -> Path | None:
 # server.py merges them, so adding a tool never means editing a dispatch table.
 # --------------------------------------------------------------------------
 
-TOOLS: list[Tool] = []
+class ToolSpec(NamedTuple):
+    name: str
+    description: str
+    inputSchema: dict[str, Any]
+
+
+TOOLS: list[ToolSpec] = []
 HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {}
 
 
@@ -196,7 +201,7 @@ def tool(
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         TOOLS.append(
-            Tool(
+            ToolSpec(
                 name=name,
                 description=description,
                 inputSchema={
