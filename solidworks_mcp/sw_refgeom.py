@@ -37,6 +37,7 @@ from .sw_core import (
     PLANE_MIDPLANE,
     PLANE_PARALLEL,
     reference_axes,
+    reference_names,
     reference_planes,
     rename_feature,
     require_part,
@@ -57,7 +58,8 @@ from .sw_core import (
 )
 def list_reference_planes(args: dict[str, Any]) -> dict[str, Any]:
     _, doc = require_part()
-    return result(True, "Read reference planes.", planes=reference_planes(doc), axes=reference_axes(doc))
+    names = reference_names(doc, "RefPlane", "RefAxis")
+    return result(True, "Read reference planes.", planes=names["RefPlane"], axes=names["RefAxis"])
 
 
 @tool(

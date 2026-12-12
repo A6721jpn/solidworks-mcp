@@ -96,13 +96,16 @@ def _text(hwnd: int) -> str:
     return buf.value
 
 
-def _children(frame: int) -> list[dict[str, Any]]:
+def _children(frame: int, *, control_id: int | None = None) -> list[dict[str, Any]]:
     controls = []
 
     def visit(hwnd: int, _: Any) -> bool:
         if win32gui.IsWindowVisible(hwnd):
+            current_id = win32gui.GetDlgCtrlID(hwnd)
+            if control_id is not None and current_id != control_id:
+                return True
             controls.append({"hwnd": hwnd, "parent": win32gui.GetParent(hwnd),
-                             "class": win32gui.GetClassName(hwnd), "id": win32gui.GetDlgCtrlID(hwnd),
+                             "class": win32gui.GetClassName(hwnd), "id": current_id,
                              "enabled": bool(win32gui.IsWindowEnabled(hwnd))})
         return True
 
@@ -145,7 +148,7 @@ def native_frames() -> list[dict[str, Any]]:
 def active_native_commands() -> list[dict[str, Any]]:
     commands = []
     for frame in native_frames():
-        controls = _children(frame["frame"])
+        controls = _children(frame["frame"], control_id=6771)
         markers = [c for c in controls if c["id"] == 6771 and c["class"] == "Button"]
         if markers:
             commands.append({**frame, "command": "Deform", "ambiguous": len(markers) != 1})

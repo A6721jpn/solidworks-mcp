@@ -36,8 +36,6 @@ from .sw_core import (
     active_document,
     byref_long,
     document_info,
-    document_type,
-    extension,
     feature_property,
     flag_methods,
     iter_feature_objects,
@@ -84,6 +82,9 @@ _CHECKPOINTS: dict[str, dict[str, dict[str, Any]]] = {}
 _LAST: dict[str, dict[str, Any]] = {}
 
 
+SNAPSHOT_METHODS = ("GetPartBox", "GetBox", "GetBodies2")
+
+
 def doc_key(doc: Any) -> str:
     return str(safe(doc, "GetPathName", "") or safe(doc, "GetTitle", "") or "?")
 
@@ -104,6 +105,8 @@ def feature_dimensions(feature: Any) -> dict[str, float | str]:
         display = value(feature, "GetFirstDisplayDimension")
     except Exception:
         return dims
+    if display is not None:
+        flag_methods(feature, "GetNextDisplayDimension")
     guard = 0
     while display is not None and guard < 200:
         guard += 1
@@ -125,7 +128,7 @@ def feature_dimensions(feature: Any) -> dict[str, float | str]:
         except Exception:
             pass
         try:
-            display = flag_methods(feature, "GetNextDisplayDimension").GetNextDisplayDimension(display)
+            display = feature.GetNextDisplayDimension(display)
         except Exception:
             display = None
     return dims
@@ -209,10 +212,10 @@ def take_snapshot(
     snapshot["hidden"] = hidden
     snapshot["dims_included"] = with_dims
 
-    kind = document_type(doc)
+    kind = snapshot["doc"]["document_type"]
     box = None
     try:
-        box = doc.GetPartBox(True) if kind == 1 else (doc.GetBox(0) if kind == 2 else None)
+        box = doc.GetPartBox(True) if kind == "part" else (doc.GetBox(0) if kind == "assembly" else None)
     except Exception:
         box = None
     if box is not None and len(box) >= 6:
@@ -221,13 +224,13 @@ def take_snapshot(
         snapshot["max_mm"] = [round(v, 3) for v in high]
         snapshot["size_mm"] = [round(high[i] - low[i], 3) for i in range(3)]
     try:
-        bodies = doc.GetBodies2(0, True) if kind == 1 else None
+        bodies = doc.GetBodies2(0, True) if kind == "part" else None
         snapshot["bodies"] = len(bodies) if bodies else 0
     except Exception:
         pass
-    if include_mass and kind in (1, 2):
+    if include_mass and kind in ("part", "assembly"):
         try:
-            values = extension(doc).GetMassProperties2(2, byref_long(0), False)
+            values = flag_methods(doc.Extension, "GetMassProperties2").GetMassProperties2(2, byref_long(0), False)
             if values is not None and len(values) >= 6:
                 snapshot["volume_mm3"] = round(float(values[3]) * 1e9, 2)
                 snapshot["area_mm2"] = round(float(values[4]) * 1e6, 2)
@@ -372,7 +375,7 @@ def light_snapshot(doc: Any) -> dict[str, Any]:
     },
 )
 def model_snapshot(args: dict[str, Any]) -> dict[str, Any]:
-    _, doc = active_document()
+    _, doc = active_document(methods=SNAPSHOT_METHODS)
     snapshot = take_snapshot(
         doc,
         include_reference=bool(args.get("include_reference", False)),
@@ -398,7 +401,7 @@ def model_snapshot(args: dict[str, Any]) -> dict[str, Any]:
     },
 )
 def model_diff(args: dict[str, Any]) -> dict[str, Any]:
-    _, doc = active_document()
+    _, doc = active_document(methods=SNAPSHOT_METHODS)
     key = doc_key(doc)
     since = args.get("since")
     baseline = _CHECKPOINTS.get(key, {}).get(str(since)) if since else _LAST.get(key)

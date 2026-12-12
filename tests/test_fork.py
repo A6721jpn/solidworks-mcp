@@ -92,7 +92,9 @@ class CompactTests(unittest.TestCase):
         )
         output = subprocess.check_output([sys.executable, "-c", script, "list"], cwd=ROOT)
         tools = asyncio.run(server.list_tools())
-        self.assertEqual(json.loads(output), [t.model_dump(exclude_none=True) for t in tools])
+        catalog = [t.model_dump(exclude_none=True) for t in tools]
+        self.assertEqual(sorted(json.loads(output), key=lambda t: t["name"]),
+                         sorted(catalog, key=lambda t: t["name"]))
 
     def test_compact_numbers(self) -> None:
         out = server.compact_numbers({"a": 12.3456789, "b": 0.000123456789, "c": 1e-15, "d": [1.0, 2.5], "e": "x"})

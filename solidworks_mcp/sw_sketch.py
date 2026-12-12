@@ -1192,7 +1192,7 @@ def set_dimension(args: dict[str, Any]) -> dict[str, Any]:
     {"feature_name": {"type": "string", "description": "Restrict to one feature or sketch."}},
 )
 def list_dimensions(args: dict[str, Any]) -> dict[str, Any]:
-    _, doc = active_document()
+    _, doc = active_document(methods=())
     target = args.get("feature_name")
     features = [find_feature(doc, str(target))] if target else iter_feature_objects(doc)
     if target and features[0] is None:
@@ -1202,11 +1202,11 @@ def list_dimensions(args: dict[str, Any]) -> dict[str, Any]:
     for feature in features:
         if feature is None:
             continue
-        owner = str(feature_property(feature, "Name", ""))
-        try:
-            display = value(feature, "GetFirstDisplayDimension")
-        except Exception:
+        display = safe(feature, "GetFirstDisplayDimension")
+        if display is None:
             continue
+        owner = str(feature_property(feature, "Name", ""))
+        flag_methods(feature, "GetNextDisplayDimension")
         while display is not None:
             try:
                 dimension = flag_methods(display, 'GetDimension2').GetDimension2(0)
@@ -1230,15 +1230,11 @@ def list_dimensions(args: dict[str, Any]) -> dict[str, Any]:
                 dimensions.append(entry)
             except Exception:
                 logger.info("Skipped an unreadable display dimension on %s", owner)
-            display = _next_display(feature, display)
+            try:
+                display = feature.GetNextDisplayDimension(display)
+            except Exception:
+                break
     return result(True, f"Read {len(dimensions)} dimensions.", dimensions=dimensions)
-
-
-def _next_display(feature: Any, current: Any) -> Any:
-    try:
-        return flag_methods(feature, 'GetNextDisplayDimension').GetNextDisplayDimension(current)
-    except Exception:
-        return None
 
 
 @tool(
