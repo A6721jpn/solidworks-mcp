@@ -68,10 +68,13 @@ class DialogWatchdog:
 
     # -- configuration (COM thread) -------------------------------------------------
 
+    @property
+    def configured(self) -> bool:
+        return bool(self.pid and self.main_hwnd and win32gui.IsWindow(self.main_hwnd)
+                    and self._owned_by_pid(self.main_hwnd))
+
     def configure(self, app: Any) -> None:
-        """Capture the process id and main frame handle once; both are stable for the session."""
-        if self.pid and self.main_hwnd and win32gui.IsWindow(self.main_hwnd):
-            return
+        """Capture the process id and main frame handle for this session."""
         try:
             self.pid = int(value(app, "GetProcessID"))
         except Exception:

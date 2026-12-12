@@ -162,7 +162,7 @@ def compact_numbers(obj: Any) -> Any:
 
 def _safe_light_snapshot() -> dict[str, Any] | None:
     try:
-        _, doc = active_document()
+        _, doc = active_document(methods=sw_snapshot.SNAPSHOT_METHODS)
         if document_type(doc) == 3:
             return None
         return light_snapshot(doc)
@@ -255,7 +255,8 @@ def _dispatch_locked(name: str, arguments: dict[str, Any] | None) -> dict[str, A
         return finish(payload if isinstance(payload, dict) else result(True, str(payload)))
 
     try:
-        WATCHDOG.configure(running_app())
+        if not WATCHDOG.configured:
+            WATCHDOG.configure(running_app())
     except Exception:
         pass
     if name != "dismiss_dialog":

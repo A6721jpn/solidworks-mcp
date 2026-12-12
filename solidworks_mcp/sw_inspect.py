@@ -110,7 +110,7 @@ def _strip_internal(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     },
 )
 def list_faces(args: dict[str, Any]) -> dict[str, Any]:
-    _, doc = active_document()
+    _, doc = active_document(methods=("GetBodies2", "GetComponents"))
     page = _page_range(args, 60)
     direction = args.get("normal")
     target = None
@@ -166,7 +166,7 @@ def _page_note(page: range, count: int, matched: int) -> str:
     },
 )
 def list_edges(args: dict[str, Any]) -> dict[str, Any]:
-    _, doc = active_document()
+    _, doc = active_document(methods=("GetBodies2", "GetComponents"))
     page = _page_range(args, 80)
     edges, total, matched = scan_edges(
         doc, page=page, curve_type=args.get("curve_type"),
@@ -189,7 +189,7 @@ def list_edges(args: dict[str, Any]) -> dict[str, Any]:
     {},
 )
 def list_vertices(args: dict[str, Any]) -> dict[str, Any]:
-    _, doc = active_document()
+    _, doc = active_document(methods=("GetBodies2", "GetComponents"))
     vertices = enumerate_vertices(doc)
     return result(True, f"Read {len(vertices)} vertices.", vertices=_strip_internal(vertices))
 
@@ -375,7 +375,7 @@ def _feature_faces(feature: Any) -> tuple[int | None, list[str] | None, bool, in
     {"feature_name": {"type": "string", "description": "Exact feature name from the unfiltered list."}},
 )
 def list_features(args: dict[str, Any]) -> dict[str, Any]:
-    _, doc = active_document()
+    _, doc = active_document(methods=())
     if "feature_name" not in args:
         return result(True, "Read feature tree.", features=iter_features(doc))
     name = args["feature_name"]

@@ -595,12 +595,13 @@ def dimension_dialog_suppressed(app: Any) -> Iterator[None]:
                 logger.info("Could not restore the SOLIDWORKS dimension-input dialog setting.")
 
 
-def active_document() -> tuple[Any, Any]:
+def active_document(*, methods: Sequence[str] = _MODEL_DOC_METHODS) -> tuple[Any, Any]:
+    """Flag the full editing interface unless a reader specifies the methods it uses."""
     app = running_app()
     doc = app.ActiveDoc
     if doc is None:
         raise RuntimeError("SOLIDWORKS has no active document. Create or open a part/assembly first.")
-    return app, flag_methods(doc, *_MODEL_DOC_METHODS)
+    return app, flag_methods(doc, *methods)
 
 
 def document_path_key(path: str) -> str:
@@ -699,16 +700,18 @@ def feature_property(feature: Any, member: str, default: Any = "") -> Any:
         return default
 
 
-def iter_feature_objects(doc: Any) -> list[Any]:
-    features: list[Any] = []
+def _walk_features(doc: Any) -> Iterator[Any]:
     try:
         feature = value(doc, "FirstFeature")
         while feature is not None:
-            features.append(feature)
+            yield feature
             feature = value(feature, "GetNextFeature")
     except Exception:
         logger.exception("Could not enumerate feature tree")
-    return features
+
+
+def iter_feature_objects(doc: Any) -> list[Any]:
+    return list(_walk_features(doc))
 
 
 def iter_features(doc: Any) -> list[dict[str, str]]:
@@ -722,19 +725,29 @@ def iter_features(doc: Any) -> list[dict[str, str]]:
 
 
 def find_feature(doc: Any, name: str) -> Any | None:
-    for feature in iter_feature_objects(doc):
+    for feature in _walk_features(doc):
         if str(feature_property(feature, "Name", "")) == name:
             return feature
     return None
 
 
+def reference_names(doc: Any, *types: str) -> dict[str, list[str]]:
+    by_type: dict[str, list[str]] = {kind: [] for kind in types}
+    for feature in _walk_features(doc):
+        kind = str(feature_property(feature, "GetTypeName2", ""))
+        if kind in by_type:
+            name = str(feature_property(feature, "Name", ""))
+            if name:
+                by_type[kind].append(name)
+    return by_type
+
+
 def reference_planes(doc: Any) -> list[str]:
-    """Return actual, localized reference-plane names in feature-tree order."""
-    return [f["name"] for f in iter_features(doc) if f["type"] == "RefPlane" and f["name"]]
+    return reference_names(doc, "RefPlane")["RefPlane"]
 
 
 def reference_axes(doc: Any) -> list[str]:
-    return [f["name"] for f in iter_features(doc) if f["type"] == "RefAxis" and f["name"]]
+    return reference_names(doc, "RefAxis")["RefAxis"]
 
 
 def sketch_features(doc: Any) -> list[Any]:
@@ -1704,7 +1717,7 @@ def require_selection(doc: Any, spec: dict[str, Any] | None, mark: int = 0, appe
 def whats_wrong(doc: Any) -> list[dict[str, Any]]:
     problems: list[dict[str, Any]] = []
     try:
-        outcome = extension(doc).GetWhatsWrong(empty_variant(), empty_variant(), empty_variant())
+        outcome = flag_methods(doc.Extension, "GetWhatsWrong").GetWhatsWrong(empty_variant(), empty_variant(), empty_variant())
     except Exception:
         return problems
     if not isinstance(outcome, (list, tuple)) or len(outcome) < 4:

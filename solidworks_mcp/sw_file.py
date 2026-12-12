@@ -63,27 +63,26 @@ def _document_key(key: str) -> str:
     return key if key.startswith("untitled:") else document_path_key(key)
 
 
-def _disposable_path(path: str, workspace: Path) -> bool:
-    if not path:
-        return False
-    location = Path(path).resolve()
-    return any(location.is_relative_to(parent.resolve())
-               for parent in (workspace / "scratch", Path(tempfile.gettempdir())))
-
-
-def _open_document_entries(app: Any, workspace: Path) -> list[dict[str, Any]]:
+def _open_document_entries(app: Any, workspace: Path, *, visible_only: bool = False) -> list[dict[str, Any]]:
     active = app.ActiveDoc
+    if active is not None:
+        flag_methods(app, "IsSame")
+    disposable_roots = ((workspace / "scratch").resolve(), Path(tempfile.gettempdir()).resolve())
     entries = []
     for doc in as_list(value(app, "GetDocuments")):
+        visible = bool(value(doc, "Visible"))
+        if visible_only and not visible:
+            continue
         info = document_info(doc, require_dirty=True)
+        path = Path(info["path"]).resolve() if info["path"] else None
         entries.append({
             **info,
             "type": info["document_type"],
-            "visible": bool(value(doc, "Visible")),
-            "active": active is not None and (doc is active or int(flag_methods(app, "IsSame").IsSame(doc, active)) == 1),
+            "visible": visible,
+            "active": active is not None and (doc is active or int(app.IsSame(doc, active)) == 1),
             "read_only": bool(value(doc, "IsOpenedReadOnly")),
             "untitled": not info["path"],
-            "disposable_path": _disposable_path(info["path"], workspace),
+            "disposable_path": path is not None and any(path.is_relative_to(root) for root in disposable_roots),
         })
     return entries
 
@@ -105,6 +104,10 @@ _WORKSPACE_ARG = {"type": "string", "description": "Workspace root used to ident
     {"workspace_root": _WORKSPACE_ARG},
 )
 def list_open_documents(args: dict[str, Any]) -> dict[str, Any]:
+    return _list_documents(args, visible_only=False)
+
+
+def _list_documents(args: dict[str, Any], *, visible_only: bool) -> dict[str, Any]:
     try:
         app = running_app()
     except NoRunningSolidWorks:
@@ -113,7 +116,7 @@ def list_open_documents(args: dict[str, Any]) -> dict[str, Any]:
         if native_frames():
             raise RuntimeError("SOLIDWORKS has a window but its running COM session could not be reached.")
         return result(True, "SOLIDWORKS is not running.", cad_running=False, documents=[])
-    documents = _open_document_entries(app, _workspace(args))
+    documents = _open_document_entries(app, _workspace(args), visible_only=visible_only)
     return result(True, f"Read {len(documents)} loaded documents.", cad_running=True, documents=documents)
 
 
@@ -182,8 +185,8 @@ def lint_open_documents(args: dict[str, Any]) -> dict[str, Any]:
     reasons = {_document_key(item["document_key"]): item["reason"].strip() for item in keep}
     if len(reasons) != len(keep):
         raise ValueError("Each keep document key must be unique.")
-    listed = list_open_documents(args)["data"]
-    visible = [doc for doc in listed["documents"] if doc["visible"]]
+    listed = _list_documents(args, visible_only=True)["data"]
+    visible = listed["documents"]
     violations, kept, exempt = [], [], []
 
     def violation(doc, rule, message, remediation):
@@ -294,7 +297,7 @@ def solidworks_status(args: dict[str, Any]) -> dict[str, Any]:
     {},
 )
 def get_active_document_info(args: dict[str, Any]) -> dict[str, Any]:
-    _, doc = active_document()
+    _, doc = active_document(methods=())
     return result(True, "Read active document.", document=document_info(doc))
 
 

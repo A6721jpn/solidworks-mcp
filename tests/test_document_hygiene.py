@@ -95,6 +95,16 @@ class DocumentToolTests(unittest.TestCase):
             app.GetDocuments = lambda: [a]
             self.assertFalse(sw_file.close_document({'document_key': a.GetPathName})['data']['closed'])
 
+    def test_window_lint_needs_only_visibility_for_hidden_references(self):
+        from solidworks_mcp import sw_file
+
+        visible = document('Active', dirty=True)
+        hidden = SimpleNamespace(Visible=False)
+        with patch.object(sw_file, 'running_app', return_value=app_with(visible, hidden)):
+            reply = sw_file.lint_open_documents({'baseline_document_keys': ['untitled:Active']})
+        self.assertTrue(reply['ok'])
+        self.assertEqual([d['title'] for d in reply['data']['visible_documents']], ['Active'])
+
     def test_lint_preserves_baseline_and_requires_saved_explicit_keep_for_new_windows(self):
         from solidworks_mcp import sw_file
 
