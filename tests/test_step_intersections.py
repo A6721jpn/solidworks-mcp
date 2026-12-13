@@ -71,7 +71,7 @@ class StepIntersectionTests(unittest.TestCase):
     def test_export_contract(self):
         args = {"path": str(self.path)}
         with (patch.object(sw_file, "active_document", return_value=(None, object())),
-              patch.object(sw_file, "OUTPUT_ROOT", self.path.parent),
+              patch.object(sw_file, "OUTPUT_ROOT", self.path.parent.resolve()),
               patch.object(sw_file, "clear_selection"),
               patch.object(sw_file, "_save_as", return_value=True) as save):
             self.assertEqual(sw_file.export_document(args)["data"], args)
