@@ -140,9 +140,33 @@ late-bound Python cannot QueryInterface a `Face2` to `IEntity`.
 | `create_new_document` | New part / assembly / drawing from the default template. |
 | `open_document` | Open a `.sldprt` / `.sldasm` / `.slddrw`. |
 | `save_document` / `save_active_document` | Save-as under the output root / save in place. |
-| `export_document` | STEP, IGES, STL, Parasolid, 3MF, or an image. |
+| `export_document` | STEP, IGES, STL, Parasolid, 3MF, or an image. STEP and STP exports support an optional self-intersection check. |
 | `rebuild_document` | Rebuild and report failing features. |
 | `set_appearance` / `set_material` | Display colour; real material (so mass properties mean something). |
+
+### Check a STEP export
+
+Set `check_self_intersections` to true to inspect the file after export. By default the
+exporter skips this check. The check reads the file without changing it. The top-level
+`ok` reports whether the export succeeded. Read `data.self_intersections` separately.
+
+- `review` means the check found a self-contact or a difference between the STEP
+  declaration and the measured geometry.
+- `inconclusive` means the check could not resolve every spline or read the file.
+- `clear` means all inspected splines passed. `not_applicable` means no supported
+  spline declarations were found.
+
+Check `unresolved` even when the status is `review`. Each finding identifies a STEP
+entity. `declared` is the file's flag and `observed` is the numerical result.
+A null value means unknown. Confirmed contacts include two normalized parameter
+positions. The report returns up to 12 examples and counts the rest in `omitted`.
+`disagreement_ids` lists up to 64 entity identifiers per direction of disagreement.
+
+This check covers individual clamped B-spline curves and ruled spline surfaces
+with matching weights across their linear direction. It examines the underlying
+geometry before trimming. It cannot certify a whole solid or detect collisions
+between separate entities. Files over 64 MiB and unsupported spline definitions
+remain unverified.
 
 ### Reference geometry
 `list_reference_planes`, `create_plane` (offset / angle / midplane / three points /

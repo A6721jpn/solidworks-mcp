@@ -970,20 +970,39 @@ def insert_part_body(args: dict[str, Any]) -> dict[str, Any]:
 @tool(
     "export_document",
     "Export the active document to STEP/STP, IGES/IGS, STL, Parasolid X_T/X_B, 3MF, or an image of "
-    "the current view, under the designated outputs folder.",
-    {"path": {"type": "string"}, "overwrite": {"type": "boolean", "default": False}},
+    "the current view, under the designated outputs folder. For STEP/STP only, optionally compare "
+    "individual spline self-intersection flags with geometry after export. Check the separate "
+    "self_intersections report for disagreements, intersections and unresolved entities.",
+    {"path": {"type": "string"}, "overwrite": {"type": "boolean", "default": False},
+     "check_self_intersections": {"type": "boolean", "default": False}},
     ["path"],
 )
 def export_document(args: dict[str, Any]) -> dict[str, Any]:
+    check = args.get("check_self_intersections", False)
+    if not isinstance(check, bool):
+        return result(False, "check_self_intersections must be a boolean.")
+    if check and Path(args["path"]).suffix.lower() not in (".step", ".stp"):
+        return result(False, "Self-intersection inspection requires STEP or STP output.")
     _, doc = active_document()
     output = validated_output_path(str(args["path"]), EXPORT_EXTENSIONS, bool(args.get("overwrite", False)))
     clear_selection(doc)
     exported = _save_as(doc, str(output))
-    return result(
-        exported,
-        f"Exported document to {output}." if exported else "SOLIDWORKS failed to export the document.",
-        path=str(output),
-    )
+    if not exported:
+        return result(False, "SOLIDWORKS failed to export the document.", path=str(output))
+    message = f"Exported document to {output}."
+    if not check:
+        return result(True, message, path=str(output))
+
+    started = time.perf_counter()
+    try:
+        from .step_intersections import inspect_step
+        report = inspect_step(output)
+    except Exception as exc:
+        logger.exception("STEP inspection failed after successful export")
+        report = {"status": "inconclusive", "reason": str(exc)[:200]}
+    report["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 3)
+    return result(True, f"{message} Spline self-intersection check: {report['status']}.",
+                  path=str(output), self_intersections=report)
 
 
 @tool(
