@@ -3,7 +3,7 @@ name: tests
 
 on:
   push:
-    branches: [main, codex-enhancements]
+    branches: [main, harness2-dev]
   pull_request:
   workflow_dispatch:
 
