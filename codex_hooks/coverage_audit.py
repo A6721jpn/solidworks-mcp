@@ -17,6 +17,7 @@ import time
 from ui_routes import detect as detect_ui, awaited_calls
 import selected_work
 import document_hygiene
+import design_guard
 
 
 SCRIPT_TRANSPORTS = {'run_script', 'run_recipe', 'run_macro'}
@@ -555,7 +556,9 @@ def process_hook(root, event):
                             + instructions(root, path) + f' After every completed CAD job, follow {workflow}: '
                             'finish coverage, propose capability/efficiency candidates, and display the returned list. '
                             'Do not implement unselected candidates. Opaque CAD scripts require operation-note; '
-                            'UI fallbacks retain fallback-note classification. Finish CAD first; defer unfinished work with a reason. '
+                            'UI fallbacks retain fallback-note classification. After part edits run review_part_design on '
+                            'the saved part. Bind its review ID with bind-design if using CLI or a wrapper. '
+                            'Finish CAD first; defer unfinished work with a reason. '
                             'Unfinished owned work: ' + (selected_work.reminders(api, root, session) or 'none'))
     if kind in {'PreToolUse', 'PostToolUse'}:
         ui = detect_ui(str(event.get('tool_name', '')), text_input(event))
@@ -567,7 +570,9 @@ def process_hook(root, event):
                 with locked(path.with_suffix('.lock')):
                     state = read_json(path)
                     identity = str(event.get('tool_use_id') or digest([event.get('tool_name'), text_input(event)]))
-                    if document_hygiene.observe(api, root, state, event, identity, operation):
+                    changed = document_hygiene.observe(api, root, state, event, identity, operation)
+                    changed |= design_guard.observe(api, root, state, event, identity, operation)
+                    if changed:
                         write_json(path, state)
             return {}
         if kind == 'PreToolUse' and operation is None and not any(item['attribution'] == 'confirmed' for item in ui):
@@ -611,6 +616,7 @@ def process_hook(root, event):
             changed = False
             identity = str(event.get('tool_use_id') or digest([event.get('tool_name'), text_input(event)]))
             changed |= document_hygiene.observe(api, root, state, event, identity, operation)
+            changed |= design_guard.observe(api, root, state, event, identity, operation)
             for observed in ui:
                 _, added = add_fallback(state, {**observed, 'event_ids': [identity]})
                 changed |= added
@@ -724,6 +730,13 @@ def process_hook(root, event):
                 outcome.update(decision='block', reason=(windows['reason'] + '\n' + outcome.get('reason', '')).strip())
             elif windows.get('systemMessage'):
                 outcome['systemMessage'] = (outcome.get('systemMessage', '') + '\n' + windows['systemMessage']).strip()
+            if improvement_status(state) != 'deferred':
+                try:
+                    design_guard.verify(api, root, state)
+                except ValueError as exc:
+                    message = (f'{exc} Run review_part_design on each edited part and bind-design --context "{path}" '
+                               '--review-id ID. For unfinished work, record a reasoned deferral before stopping.')
+                    outcome.update(decision='block', reason=(message + '\n' + outcome.get('reason', '')).strip())
     if outcome.get('decision') == 'block':
         selected_work.remember_continuation(api, root, session, outcome['reason'])
     return outcome
@@ -788,9 +801,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('hook')
     commands.add_parser('catalog')
-    for name in ('preflight', 'finish', 'status', 'fallback-note', 'post-work', 'propose', 'select', 'advance', 'operation-note', 'lint-windows', 'record-window-lint'):
+    for name in ('preflight', 'finish', 'status', 'fallback-note', 'post-work', 'propose', 'select', 'advance', 'operation-note', 'lint-windows', 'record-window-lint', 'bind-design'):
         command = commands.add_parser(name)
         command.add_argument('--context', required=True)
+        if name == 'bind-design':
+            command.add_argument('--review-id', required=True)
         if name == 'record-window-lint':
             command.add_argument('--report', required=True)
         if name == 'preflight':
@@ -825,7 +840,12 @@ def main(argv=None):
                     output = document_hygiene.summary(state)
                 print(json.dumps(output, ensure_ascii=False))
                 return 0 if output['ok'] else 2
-            if args.command == 'preflight':
+            if args.command == 'bind-design':
+                with locked(path.with_suffix('.lock')):
+                    state = read_json(path)
+                    output = design_guard.bind(sys.modules[__name__], root, state, args.review_id)
+                    write_json(path, state)
+            elif args.command == 'preflight':
                 if not inside(args.operations, root):
                     raise ValueError('Operations JSON must be inside the workspace.')
                 output = preflight(root, path, read_json(args.operations), args.validation_of)
@@ -838,7 +858,15 @@ def main(argv=None):
                 if not inside(value, root):
                     raise ValueError('Workflow JSON must be inside the workspace.')
                 handler = getattr(selected_work, args.command.replace('-', '_'))
-                output = handler(sys.modules[__name__], root, path, read_json(value))
+                request = read_json(value)
+                if args.command == 'propose' and isinstance(request, dict) and request.get('job_state') == 'completed':
+                    design_guard.verify(sys.modules[__name__], root, read_json(path))
+                output = handler(sys.modules[__name__], root, path, request)
+                if args.command == 'operation-note' and request.get('part') and not output.get('validation'):
+                    with locked(path.with_suffix('.lock')):
+                        state = read_json(path)
+                        if design_guard.edit(state, output['id'], request['part'], request.get('configuration')):
+                            write_json(path, state)
             elif args.command in {'fallback-note', 'post-work'}:
                 value = args.note if args.command == 'fallback-note' else args.receipt
                 if not inside(value, root):

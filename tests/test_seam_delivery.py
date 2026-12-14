@@ -47,6 +47,35 @@ def _report(shape, spec, limit=1.):
 
 
 class SeamDeliveryTests(unittest.TestCase):
+    def test_one_scan_matches_shared_edges_but_rejects_distinct_overlaps_and_misses(self):
+        reads = []
+        faces = []
+
+        def edges(side):
+            reads.append(side)
+            return [SimpleNamespace(
+                key=key, GetTwoAdjacentFaces2=lambda: faces,
+                GetClosestPointOn=lambda x, y, z, at=at: (at, y, 0.),
+            ) for key, at in enumerate((0., .001, .001, .002))]
+
+        for side in (0, 1):
+            faces.append(SimpleNamespace(
+                key=side, GetBox=lambda: (0., 0., 0., .002, .01, 0.),
+                GetEdges=lambda side=side: edges(side),
+            ))
+        app = SimpleNamespace(IsSame=lambda a, b: int(a.key == b.key))
+        doc = SimpleNamespace(GetBodies2=lambda *_: [SimpleNamespace(GetFaces=lambda: faces)])
+        spec = {"seams": [dict(name=str(x), points_mm=[[x, y, 0] for y in (1, 2, 3)],
+                               continuity="G1", position_tolerance_mm=.005, angle_tolerance_deg=.01)
+                          for x in (2, 1, .5, 0)]}
+        with patch.object(gate, "_measure", return_value=(0., None)):
+            rows = gate._report(app, doc, gate._requests(spec))
+        self.assertEqual([row["name"] for row in rows], ["2", "1", "0.5", "0"])
+        self.assertEqual([row["status"] for row in rows], ["pass", "unmeasured", "unmeasured", "pass"])
+        self.assertEqual([row.get("reason") for row in rows[1:3]], ["edge ambiguous", "edge missing"])
+        self.assertEqual([len(row["samples"]) for row in rows], [3, 0, 0, 3])
+        self.assertCountEqual(reads, [0, 1])
+
     def test_monotone_interior_passes_but_peak_and_reversal_are_detected(self):
         good = _report(lambda x: .1*x, _spec())
         self.assertEqual(good["status"], "pass")
@@ -69,7 +98,8 @@ class SeamDeliveryTests(unittest.TestCase):
         self.assertEqual(original["status"], "pass")
         self.assertNotIn("interior", original["samples"][0])
 
-    def test_delivery_publishes_only_the_checked_snapshot(self):
+    @patch("solidworks_mcp.design_record.verified_review", return_value=({}, {"configuration": "Default"}))
+    def test_delivery_publishes_only_the_checked_snapshot(self, reviewed):
         with TemporaryDirectory() as directory:
             source = Path(directory, "trial.SLDPRT")
             destination = Path(directory, "released.SLDPRT")
@@ -82,7 +112,7 @@ class SeamDeliveryTests(unittest.TestCase):
             def success(staged, spec):
                 self.assertEqual(staged.read_bytes(), b"untouched until inspection")
                 source.write_bytes(b"changed after staging")
-                return {"ok": True}
+                return {"ok": True, "configuration": "Default"}
 
             with patch.object(gate, "check_saved_seams", side_effect=success):
                 report = gate.deliver_part(source, destination, _spec())
@@ -91,7 +121,8 @@ class SeamDeliveryTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 gate.deliver_part(source, destination, _spec())
 
-    def test_delivery_race_cannot_replace_a_destination_created_during_inspection(self):
+    @patch("solidworks_mcp.design_record.verified_review", return_value=({}, {"configuration": "Default"}))
+    def test_delivery_race_cannot_replace_a_destination_created_during_inspection(self, reviewed):
         with TemporaryDirectory() as directory:
             source = Path(directory, "trial.SLDPRT")
             destination = Path(directory, "released.SLDPRT")
@@ -99,7 +130,7 @@ class SeamDeliveryTests(unittest.TestCase):
 
             def concurrent_release(staged, spec):
                 destination.write_bytes(b"other release")
-                return {"ok": True}
+                return {"ok": True, "configuration": "Default"}
 
             with patch.object(gate, "check_saved_seams", side_effect=concurrent_release):
                 with self.assertRaises(FileExistsError):
