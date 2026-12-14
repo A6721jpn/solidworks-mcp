@@ -39,6 +39,10 @@ failed or was unmeasured, and `2` means the command could not run the check.
 
 ### Required checks during part delivery
 
+First inspect the saved baseline and revision, explain every face and run
+`review_part_design`. Include its passing `review_id` beside `seams` in the
+arguments file. See [design review](DESIGN-REVIEW.md).
+
 Use `python -m solidworks_mcp.cli deliver-part part.SLDPRT released/part.SLDPRT --arguments-file seams.json`
 to check and deliver in one command. Put this command at the point in the
 delivery workflow that copies the saved part into its release directory. It

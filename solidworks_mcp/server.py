@@ -84,6 +84,7 @@ from . import sw_sketch  # noqa: F401
 from . import sw_sketch_edit  # noqa: F401
 from . import sw_feature  # noqa: F401
 from . import sw_inspect  # noqa: F401
+from . import sw_design_review  # noqa: F401
 from . import sw_assembly  # noqa: F401
 from . import sw_drawing  # noqa: F401
 from . import sw_drawing_geometry  # noqa: F401
@@ -111,13 +112,16 @@ INSTRUCTIONS = (
     "carries instead of re-listing; verify by numbers (check_errors, measure, model_diff) and use "
     "capture_screenshot only when the shape itself must be seen. selection.refs (from list_faces / "
     "list_edges) survive geometry changes; indices do not. A result with a 'dialog' entry means a "
-    "modal dialog was closed mid-call: verify before continuing."
+    "modal dialog was closed mid-call: verify before continuing. For part revisions start from the driving "
+    "sketch, then the source feature, then redesign. Require an independent purpose for a new feature. "
+    "Run inspect_part_design on saved copies, account for every face and pass review_part_design before delivery."
     + (" " + _RECIPES if _RECIPES else "")
 )
 
 # Tools whose result gets no auto-diff: they do not change geometry, or they
 # already report the change themselves.
 READ_ONLY_TOOLS = {
+    "inspect_part_design", "review_part_design", "explain_part_face",
     "list_open_documents", "lint_open_documents", "close_document",
     "solidworks_status", "get_active_document_info", "inspect_document_references",
     "replace_drawing_reference", "create_new_document", "open_document", "copy_part_document",
