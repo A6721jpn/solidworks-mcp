@@ -27,7 +27,7 @@ class PartReviewTests(unittest.TestCase):
 
     def test_approved_face_is_explainable_and_evidence_is_rechecked_at_delivery(self):
         with TemporaryDirectory() as directory, patch.object(bridge, "OUTPUT_ROOT", Path(directory) / "outputs"):
-            part = Path(directory) / "revised.SLDPRT"
+            part = Path(directory).resolve() / "revised.SLDPRT"
             part.write_bytes(b"design")
             key, folder, _ = inspected_pair(Path(directory), part)
             args = {"part": str(part), "review_id": key}
