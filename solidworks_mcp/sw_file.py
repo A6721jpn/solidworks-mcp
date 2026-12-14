@@ -352,6 +352,75 @@ def inspect_document_references(args: dict[str, Any]) -> dict[str, Any]:
 
 
 @tool(
+    "replace_assembly_reference",
+    "Save the active assembly (including unsaved assembly edits) as a new copy and replace "
+    "all occurrences of one direct part reference in the copy only. Verify saved paths. "
+    "Reopen separately to check component positions and mates. Does not copy child files.",
+    {
+        "expected_document_path": {"type": "string", "description": "Absolute active assembly path."},
+        "path": {"type": "string", "description": "New .SLDASM under the output root."},
+        "old_reference_path": {"type": "string", "description": "Exact saved direct part path."},
+        "new_reference_path": {"type": "string", "description": "Absolute replacement part path."},
+    },
+    ["expected_document_path", "path", "old_reference_path", "new_reference_path"],
+)
+def replace_assembly_reference(args: dict[str, Any]) -> dict[str, Any]:
+    source, old, new = (Path(args[k]).expanduser() for k in
+                        ("expected_document_path", "old_reference_path", "new_reference_path"))
+    if not source.is_absolute() or source.suffix.lower() != ".sldasm":
+        raise RuntimeError("Expected an absolute source assembly path.")
+    if any(not p.is_absolute() or p.suffix.lower() != ".sldprt" for p in (old, new)):
+        raise RuntimeError("Both reference paths must be absolute part paths.")
+    old_key, new_key = map(document_path_key, (str(old), str(new)))
+    if old_key == new_key or not new.is_file():
+        raise RuntimeError("Choose a different, existing replacement part.")
+    output = validated_output_path(args["path"], {".sldasm"})
+    if output.name.casefold() == source.name.casefold():
+        raise RuntimeError("Choose a distinct file name so both assemblies can be opened.")
+
+    app, doc = require_document_path(str(source), 2)
+    flag_methods(app, "GetOpenDocumentByName", "GetDocumentDependencies2", "ReplaceReferencedDocument")
+    if app.GetOpenDocumentByName(str(output)) is not None:
+        raise RuntimeError("The output assembly is already open.")
+
+    def state():
+        return document_path_key(str(value(doc, "GetPathName"))), bool(value(doc, "GetSaveFlag"))
+
+    def references():
+        pairs = _dependency_pairs(app.GetDocumentDependencies2(str(output), False, False, False))
+        return [path for _, path in pairs]
+
+    initial = state()
+    errors, warnings = byref_long(0), byref_long(0)
+    data = {"path": str(output), "source_path": str(source), "source_dirty": initial[1],
+            "new_reference_path": str(new)}
+    try:
+        saved = extension(doc).SaveAs(str(output), 0, 3, nothing(), errors, warnings)
+        data.update(error_code=errors.value, warning_code=warnings.value)
+        if not saved or errors.value or not output.is_file() or state() != initial:
+            raise RuntimeError("Assembly copy or source state check failed.")
+        if app.GetOpenDocumentByName(str(output)) is not None:
+            raise RuntimeError("The copy must be closed during replacement.")
+        before = references()
+        matches = [p for p in before if document_path_key(p) == old_key]
+        expected = Counter(map(document_path_key, before))
+        if len(matches) != 1 or new_key in expected:
+            raise RuntimeError("Expected one direct old reference and no existing replacement.")
+        data["old_reference_path"] = matches[0]
+        del expected[old_key]
+        expected[new_key] = 1
+        if not app.ReplaceReferencedDocument(str(output), matches[0], str(new)):
+            raise RuntimeError("SOLIDWORKS rejected the reference change.")
+        after = references()
+        if Counter(map(document_path_key, after)) != expected or state() != initial:
+            raise RuntimeError("Saved references or source state failed verification.")
+    except Exception as exc:
+        return result(False, str(exc), copy_exists=output.is_file(), **data)
+    return result(True, "Verified the saved copy. Reopen it to check positions and mates.",
+                  reference_count=len(after), source_state_preserved=True, **data)
+
+
+@tool(
     "replace_drawing_reference",
     "Replace one saved part reference in a closed drawing and verify the saved paths. "
     "This changes the drawing file; reopen it separately to check its views and dimensions.",

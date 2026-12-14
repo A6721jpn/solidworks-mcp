@@ -124,7 +124,7 @@ READ_ONLY_TOOLS = {
     "inspect_part_design", "review_part_design", "explain_part_face",
     "list_open_documents", "lint_open_documents", "close_document",
     "solidworks_status", "get_active_document_info", "inspect_document_references",
-    "replace_drawing_reference", "create_new_document", "open_document", "copy_part_document",
+    "replace_assembly_reference", "replace_drawing_reference", "create_new_document", "open_document", "copy_part_document",
     "save_document", "save_active_document", "export_document", "rebuild_document",
     "list_components", "list_mates", "list_sheets", "list_drawing_views", "activate_sheet",
     "activate_drawing_view", "list_faces", "list_edges", "list_vertices", "list_bodies",
