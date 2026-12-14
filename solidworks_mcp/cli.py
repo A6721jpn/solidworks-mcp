@@ -21,7 +21,7 @@ def main() -> int:
     lint.add_argument("--arguments-file", type=Path, help="JSON with baseline_document_keys and keep")
     lint.add_argument("--workspace-root", help="Workspace used to identify disposable paths under scratch/")
     seams = commands.add_parser("lint-seams", help="Check required G1/G2 seams in a saved native part")
-    delivery = commands.add_parser("deliver-part", help="Publish a saved part after its required seam checks pass")
+    delivery = commands.add_parser("deliver-part", help="Publish a saved part after design and seam checks pass (include review_id alongside seams)")
     for command in (seams, delivery):
         command.add_argument("model", type=Path, help="Saved SLDPRT file to verify from disk")
         command.add_argument("--arguments-file", type=Path, required=True, help="JSON specifying required seams and tolerances")

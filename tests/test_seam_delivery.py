@@ -69,7 +69,8 @@ class SeamDeliveryTests(unittest.TestCase):
         self.assertEqual(original["status"], "pass")
         self.assertNotIn("interior", original["samples"][0])
 
-    def test_delivery_publishes_only_the_checked_snapshot(self):
+    @patch("solidworks_mcp.design_record.verified_review", return_value=({}, {"configuration": "Default"}))
+    def test_delivery_publishes_only_the_checked_snapshot(self, reviewed):
         with TemporaryDirectory() as directory:
             source = Path(directory, "trial.SLDPRT")
             destination = Path(directory, "released.SLDPRT")
@@ -82,7 +83,7 @@ class SeamDeliveryTests(unittest.TestCase):
             def success(staged, spec):
                 self.assertEqual(staged.read_bytes(), b"untouched until inspection")
                 source.write_bytes(b"changed after staging")
-                return {"ok": True}
+                return {"ok": True, "configuration": "Default"}
 
             with patch.object(gate, "check_saved_seams", side_effect=success):
                 report = gate.deliver_part(source, destination, _spec())
@@ -91,7 +92,8 @@ class SeamDeliveryTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 gate.deliver_part(source, destination, _spec())
 
-    def test_delivery_race_cannot_replace_a_destination_created_during_inspection(self):
+    @patch("solidworks_mcp.design_record.verified_review", return_value=({}, {"configuration": "Default"}))
+    def test_delivery_race_cannot_replace_a_destination_created_during_inspection(self, reviewed):
         with TemporaryDirectory() as directory:
             source = Path(directory, "trial.SLDPRT")
             destination = Path(directory, "released.SLDPRT")
@@ -99,7 +101,7 @@ class SeamDeliveryTests(unittest.TestCase):
 
             def concurrent_release(staged, spec):
                 destination.write_bytes(b"other release")
-                return {"ok": True}
+                return {"ok": True, "configuration": "Default"}
 
             with patch.object(gate, "check_saved_seams", side_effect=concurrent_release):
                 with self.assertRaises(FileExistsError):

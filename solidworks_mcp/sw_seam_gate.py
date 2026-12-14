@@ -307,6 +307,9 @@ def check_saved_seams(path: Path, spec: dict) -> dict:
 
 
 def deliver_part(source: Path, destination: Path, spec: dict) -> dict:
+    from .sw_core import OUTPUT_ROOT
+    from .design_record import verified_review
+
     source = source.expanduser().resolve()
     destination = destination.expanduser()
     destination = destination.parent.resolve() / destination.name
@@ -317,7 +320,14 @@ def deliver_part(source: Path, destination: Path, spec: dict) -> dict:
     with TemporaryDirectory(prefix="sw-delivery-", dir=destination.parent) as directory:
         staged = Path(directory) / destination.name
         copyfile(source, staged)
-        report = check_saved_seams(staged, spec)
+        review_id = spec.get("review_id")
+        seams = {k: v for k, v in spec.items() if k != "review_id"}
+        _, design = verified_review(OUTPUT_ROOT, source, review_id, snapshot=staged)
+        report = check_saved_seams(staged, seams)
         if report["ok"]:
+            if design["configuration"] != report["configuration"]:
+                raise ValueError("Design and seam checks refer to different configurations.")
+            verified_review(OUTPUT_ROOT, source, review_id, snapshot=staged)
             link(staged, destination)
-    return {**report, "model": str(source), "destination": str(destination), "delivered": report["ok"]}
+    return {**report, "review_id": review_id, "model": str(source),
+            "destination": str(destination), "delivered": report["ok"]}
