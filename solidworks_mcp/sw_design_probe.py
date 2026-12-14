@@ -138,7 +138,7 @@ def _normal_at(row, face, point):
 
 def _topology(doc, faces, handles):
     ext = flag_methods(value(doc, "Extension"), "GetPersistReference3")
-    seen = set()
+    lengths_mm = {}
     joints = []
     for fid, face in handles.items():
         row = faces[fid]
@@ -149,20 +149,22 @@ def _topology(doc, faces, handles):
             continue
         perimeter = 0.
         for edge in as_list(value(face, "GetEdges")):
+            key = _ref(ext, edge, "E") if row["changed"] else None
+            if key in lengths_mm:
+                perimeter += lengths_mm[key]
+                continue
             params = value(edge, "GetCurveParams3")
             curve = flag_methods(value(edge, "GetCurve"), "GetLength3")
-            perimeter += abs(float(curve.GetLength3(params.UMinValue, params.UMaxValue))) * 1000
-            if not row["changed"]:
+            length = abs(float(curve.GetLength3(params.UMinValue, params.UMaxValue))) * 1000
+            perimeter += length
+            if key is None:
                 continue
+            lengths_mm[key] = length
             adjacent = as_list(value(edge, "GetTwoAdjacentFaces2"))
             if len(adjacent) != 2:
                 if row["body"].startswith("sheet-") and len(adjacent) == 1:
                     continue
                 raise ValueError(f"Incomplete edge adjacency for {fid}.")
-            key = _ref(ext, edge, "E")
-            if key in seen:
-                continue
-            seen.add(key)
             ids = {_ref(ext, f, "F") for f in adjacent}
             if fid not in ids or not ids <= faces.keys():
                 raise ValueError(f"Unresolved adjacent faces at {fid}.")

@@ -58,7 +58,7 @@ _REVIEW = {"part": _FILE, "review_id": {"type": "string", "pattern": "^[0-9a-f]{
 
 @tool(
     "inspect_part_design",
-    "Inspect saved baseline and revised SLDPRT copies. Inventory solid and sheet faces, compare a matched "
+    "Inspect saved baseline and revised SLDPRT copies. Inventory faces and count shared edges at changed faces, compare a matched "
     "close-up, replay material changes and perturb driving dimensions on disposable copies. Edit the resulting "
     "intent.json, accounting for every face and finding. Inspection alone is never design acceptance.",
     {"baseline": _FILE, "part": _FILE, "configuration": _FILE,
@@ -88,7 +88,7 @@ def inspect_part_design(args):
         folder.rename(destination)
     return result(not data["failures"], "Inspection only. Resolve the issues and review the design.",
                   review_id=key, folder=str(destination), face_count=len(data["faces"]),
-                  changed_count=sum(row["changed"] for row in data["faces"]),
+                  changed_count=sum(row["changed"] for row in data["faces"]), joint_count=len(data["joints"]),
                   findings=dict(Counter(item["code"] for item in data["findings"])), failures=data["failures"])
 
 
