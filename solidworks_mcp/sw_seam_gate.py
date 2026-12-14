@@ -96,16 +96,19 @@ def _requests(spec):
         yield name, points, continuity, position, angle, curvature, interior
 
 
-def _match(app, candidates, points, tolerance):
-    matches = []
-    for face, box in candidates:
+def _match_face(app, face, requests, matches_by_name):
+    box = np.array(value(face, "GetBox"))*1000
+    candidates = []
+    for name, points, _, tolerance, *_ in requests:
         # Face boxes are approximate. The final match is against the edge itself.
         if np.any(points < box[:3] - tolerance - 1.) or np.any(points > box[3:] + tolerance + 1.):
             continue
-        for edge in as_list(value(face, "GetEdges")):
-            if any(app.IsSame(edge, accepted) == 1 for accepted, _ in matches):
-                continue
-            closest = flag_methods(edge, "GetClosestPointOn").GetClosestPointOn
+        candidates.append((points, tolerance, matches_by_name[name]))
+    if not candidates:
+        return
+    for edge in as_list(value(face, "GetEdges")):
+        closest = flag_methods(edge, "GetClosestPointOn").GetClosestPointOn
+        for points, tolerance, matches in candidates:
             locations = []
             for point in points:
                 snap = closest(*map(float, point/1000))
@@ -115,9 +118,10 @@ def _match(app, candidates, points, tolerance):
                 if not np.all(np.isfinite(location)) or np.linalg.norm(location-point) > tolerance:
                     break
                 locations.append(location)
-            if len(locations) == len(points):
+            if len(locations) != len(points):
+                continue
+            if not any(app.IsSame(edge, accepted) == 1 for accepted, _ in matches):
                 matches.append((edge, locations))
-    return matches
 
 
 def _surface_curvature(face, point, need_curvature):
@@ -231,17 +235,18 @@ def _interior_profile(edge, faces, point, locations, spec, tolerance):
 
 
 def _report(app, doc, requests):
-    candidates = []
+    requests = tuple(requests)
+    matches_by_name = {name: [] for name, *_ in requests}
     for body in as_list(flag_methods(doc, "GetBodies2").GetBodies2(0, False)):
         for face in as_list(value(body, "GetFaces")):
-            candidates.append((face, np.array(value(face, "GetBox"))*1000))
+            _match_face(app, face, requests, matches_by_name)
     rows = []
     for name, points, continuity, position, angle_limit, curvature_limit, interior in requests:
         row = {"name": name, "continuity": continuity, "status": "unmeasured",
                "angle_tolerance_deg": angle_limit, "curvature_tolerance_per_mm": curvature_limit,
                "position_tolerance_mm": position, "requested_points_mm": points.tolist(), "samples": []}
         rows.append(row)
-        matches = _match(app, candidates, points, position)
+        matches = matches_by_name[name]
         if len(matches) != 1:
             row["reason"] = "edge missing" if not matches else "edge ambiguous"
             continue
@@ -281,7 +286,7 @@ def check_saved_seams(path: Path, spec: dict) -> dict:
     path = path.expanduser().resolve()
     if path.suffix.lower() != ".sldprt" or not path.is_file():
         raise ValueError("Supply a saved .SLDPRT file.")
-    requests = list(_requests(spec))
+    requests = tuple(_requests(spec))
     from .server import _dispatch_mutex
 
     with TemporaryDirectory(prefix="sw-seams-") as directory:
@@ -297,7 +302,12 @@ def check_saved_seams(path: Path, spec: dict) -> dict:
                 if errors.value or not value(doc, "IsOpenedReadOnly"):
                     raise RuntimeError(f"Could not read the verification copy safely (error {errors.value}).")
                 configuration = str(value(value(doc, "ConfigurationManager").ActiveConfiguration, "Name"))
-                rows = _report(app, doc, requests)
+                busy = app.CommandInProgress
+                try:
+                    app.CommandInProgress = True
+                    rows = _report(app, doc, requests)
+                finally:
+                    app.CommandInProgress = busy
             finally:
                 app.CloseDoc(value(doc, "GetTitle"))
                 if app.GetOpenDocumentByName(str(staged)) is not None:
@@ -307,6 +317,9 @@ def check_saved_seams(path: Path, spec: dict) -> dict:
 
 
 def deliver_part(source: Path, destination: Path, spec: dict) -> dict:
+    from .sw_core import OUTPUT_ROOT
+    from .design_record import verified_review
+
     source = source.expanduser().resolve()
     destination = destination.expanduser()
     destination = destination.parent.resolve() / destination.name
@@ -317,7 +330,14 @@ def deliver_part(source: Path, destination: Path, spec: dict) -> dict:
     with TemporaryDirectory(prefix="sw-delivery-", dir=destination.parent) as directory:
         staged = Path(directory) / destination.name
         copyfile(source, staged)
-        report = check_saved_seams(staged, spec)
+        review_id = spec.get("review_id")
+        seams = {k: v for k, v in spec.items() if k != "review_id"}
+        _, design = verified_review(OUTPUT_ROOT, source, review_id, snapshot=staged)
+        report = check_saved_seams(staged, seams)
         if report["ok"]:
+            if design["configuration"] != report["configuration"]:
+                raise ValueError("Design and seam checks refer to different configurations.")
+            verified_review(OUTPUT_ROOT, source, review_id, snapshot=staged)
             link(staged, destination)
-    return {**report, "model": str(source), "destination": str(destination), "delivered": report["ok"]}
+    return {**report, "review_id": review_id, "model": str(source),
+            "destination": str(destination), "delivered": report["ok"]}
