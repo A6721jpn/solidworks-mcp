@@ -23,11 +23,14 @@ selection set or about which mark a given API expects.
 from __future__ import annotations
 
 import math
+import re
+from pathlib import Path
 from typing import Any
 
 from .sw_core import (
     active_document,
     apply_selection,
+    as_list,
     CHAMFER_ANGLE_DISTANCE,
     CHAMFER_DISTANCE_DISTANCE,
     CHAMFER_EQUAL_DISTANCE,
@@ -44,16 +47,22 @@ from .sw_core import (
     FILLET_TYPE_SIMPLE,
     FILLET_UNIFORM_RADIUS,
     find_feature,
+    flag_methods,
     iter_features,
     iter_feature_objects,
     logger,
     rebuild,
     rename_feature,
+    require_document_path,
     require_part,
     require_selection,
+    resolve_plane_name,
+    resolve_ref,
     result,
     selectable,
     SELECTION_SCHEMA,
+    select_by_id,
+    select_object,
     select_sketch_for_feature,
     tool,
     to_m,
@@ -88,6 +97,92 @@ _SKETCH_ARG = {
     "type": "string",
     "description": "Which sketch to use as the profile. Defaults to the most recently created sketch.",
 }
+
+
+def _millimeter_dxf(path: str) -> Path:
+    source = Path(path)
+    if source.drive.startswith("\\\\") or source.suffix.lower() != ".dxf" or not source.is_file():
+        raise ValueError("path must be an existing local .dxf file.")
+    source = source.resolve(strict=True)
+    if source.drive.startswith("\\\\"):
+        raise ValueError("path must be a local .dxf file.")
+
+    units = []
+    in_header = False
+    previous = (b"", b"")
+    with source.open("rb") as stream:
+        for line in stream:
+            code = line.strip()
+            pair = (code, stream.readline().strip())
+            if code == b"999":
+                continue
+            if not in_header:
+                if previous == (b"0", b"SECTION"):
+                    if pair != (b"2", b"HEADER"):
+                        break
+                    in_header = True
+                elif pair != (b"0", b"SECTION"):
+                    break
+            elif previous == (b"9", b"$INSUNITS"):
+                units.append(pair)
+            if in_header and pair == (b"0", b"ENDSEC"):
+                if units == [(b"70", b"4")]:
+                    return source
+                break
+            previous = pair
+    raise ValueError("DXF must have a text HEADER with explicit $INSUNITS value 4 (millimeters).")
+
+
+@tool(
+    "import_dxf_sketch",
+    "Import a text DXF with explicit millimeter units as a native sketch on a reference plane "
+    "of the active saved part. Does not save the document.",
+    {
+        "path": {"type": "string", "minLength": 1, "description": "Local DXF file."},
+        "expected_document_path": {"type": "string", "minLength": 1, "description": "Absolute path of the active part."},
+        "plane_name": {"type": "string", "minLength": 1, "description": "Reference-plane name or front/top/right."},
+        "name": {"type": "string", "minLength": 1, "description": "Name of the imported sketch."},
+    },
+    required=["path", "expected_document_path", "plane_name", "name"],
+)
+def import_dxf_sketch(args: dict[str, Any]) -> dict[str, Any]:
+    source = _millimeter_dxf(args["path"])
+    expected_path = args["expected_document_path"]
+    if not Path(expected_path).is_absolute():
+        raise ValueError("expected_document_path must be the absolute path of a saved part.")
+    name = args["name"].strip()
+    if not name:
+        raise ValueError("name must contain a sketch name.")
+
+    _, doc = require_document_path(expected_path, kind=1)
+    plane = resolve_plane_name(doc, args["plane_name"])
+    if value(doc.SketchManager, "ActiveSketch") is not None:
+        raise RuntimeError("Exit the active sketch before importing the DXF.")
+    manager = flag_methods(feature_manager(doc), "IsNameUsed", "InsertDwgOrDxfFile")
+    if manager.IsNameUsed(1, name):  # swNameType_e.swFeatureName
+        raise RuntimeError(f"A feature named '{name}' already exists.")
+
+    try:
+        clear_selection(doc)
+        if not select_by_id(doc, plane, "PLANE"):
+            raise RuntimeError(f"Could not select reference plane '{plane}'.")
+        feature = manager.InsertDwgOrDxfFile(str(source))
+        if feature is None or feature_property(feature, "GetTypeName2") != "ProfileFeature":
+            return result(False, "SOLIDWORKS did not return a native sketch from the DXF import.")
+
+        rename_feature(feature, name)
+        actual_name = str(feature_property(feature, "Name"))
+        sketch = value(feature, "GetSpecificFeature2")
+        segment_count = len(as_list(value(sketch, "GetSketchSegments")))
+        return result(
+            actual_name == name and segment_count > 0,
+            f"DXF import returned sketch '{actual_name}' with {segment_count} segments.",
+            feature=actual_name,
+            sketch=actual_name,
+            segment_count=segment_count,
+        )
+    finally:
+        clear_selection(doc)
 
 
 def _two_direction_end_conditions(condition: int) -> tuple[bool, int, int]:
@@ -148,11 +243,20 @@ def boss_extrude(args: dict[str, Any]) -> dict[str, Any]:
 
 @tool(
     "cut_extrude",
-    "Cut material using a sketch profile. Depth is millimetres, draft is degrees.",
+    "Cut material using a sketch profile. Depth is millimetres, draft is degrees. "
+    "For offset_from_surface, pass depth_mm, offset_face_ref, and offset_reverse explicitly.",
     {
         "depth_mm": {"type": "number", "exclusiveMinimum": 0, "default": 10},
         "sketch_name": _SKETCH_ARG,
         "end_condition": _END_CONDITION_SCHEMA,
+        "offset_face_ref": {
+            "type": "string", "pattern": "^f[0-9]+$",
+            "description": "Stable face ref from list_faces or model_snapshot, only for offset_from_surface.",
+        },
+        "offset_reverse": {
+            "type": "boolean",
+            "description": "Reverse the offset from the reference surface, only for offset_from_surface.",
+        },
         "reverse": {"type": "boolean", "default": False},
         "flip_side": {"type": "boolean", "default": False, "description": "Cut everything outside the profile instead."},
         "draft_deg": {"type": "number", "default": 0},
@@ -160,26 +264,57 @@ def boss_extrude(args: dict[str, Any]) -> dict[str, Any]:
     },
 )
 def cut_extrude(args: dict[str, Any]) -> dict[str, Any]:
+    end_condition = str(args.get("end_condition", "blind"))
+    condition = END_CONDITIONS[end_condition]
+    surface_offset = end_condition == "offset_from_surface"
+    depth_mm = args.get("depth_mm", 10)
+    face_ref = args.get("offset_face_ref")
+    offset_reverse = args.get("offset_reverse")
+    if surface_offset:
+        if "depth_mm" not in args or isinstance(depth_mm, bool) or not isinstance(depth_mm, (int, float)):
+            raise ValueError("offset_from_surface requires an explicit, positive depth_mm.")
+        if not math.isfinite(depth_mm) or depth_mm <= 0:
+            raise ValueError("offset_from_surface requires a finite, positive depth_mm.")
+        if not isinstance(face_ref, str) or not re.fullmatch(r"f[0-9]+", face_ref):
+            raise ValueError("offset_from_surface requires a stable offset_face_ref such as 'f12'.")
+        if not isinstance(offset_reverse, bool):
+            raise ValueError("offset_from_surface requires offset_reverse to be explicitly true or false.")
+    elif "offset_face_ref" in args or "offset_reverse" in args:
+        raise ValueError("offset_face_ref and offset_reverse require end_condition='offset_from_surface'.")
+
     _, doc = require_part()
-    condition = END_CONDITIONS[str(args.get("end_condition", "blind"))]
+    offset_face = resolve_ref(doc, face_ref) if surface_offset else None
     single_direction, condition_1, condition_2 = _two_direction_end_conditions(condition)
-    depth = to_m(args.get("depth_mm", 10))
+    depth = to_m(depth_mm)
     draft = to_rad(args.get("draft_deg", 0))
     has_draft = abs(draft) > 1e-12
     requested = bool(args.get("reverse", False))
 
     def attempt(reverse: bool) -> tuple[str, Any]:
         name = select_sketch_for_feature(doc, args.get("sketch_name"))
+        if surface_offset and not select_object(doc, offset_face, mark=1, append=True):
+            raise RuntimeError(f"Could not select offset reference face '{face_ref}'.")
         return name, feature_manager(doc).FeatureCut4(
             single_direction, bool(args.get("flip_side", False)), reverse,
             condition_1, condition_2, depth, depth,
             has_draft, False, False, False,
             draft, 0.0,
-            False, False, False, False,
+            bool(offset_reverse), False, False, False,
             False, True, True,
             False, False, False,
             0, 0.0, False, False,
         )
+
+    if surface_offset:
+        try:
+            sketch, feature = attempt(requested)
+            rename_feature(feature, args.get("name"))
+            return feature_result(
+                doc, feature, "cut", sketch=sketch, depth_mm=depth_mm,
+                offset_face_ref=face_ref, offset_reverse=offset_reverse,
+            )
+        finally:
+            clear_selection(doc)
 
     sketch, feature = attempt(requested)
     reversed_automatically = False
@@ -191,7 +326,7 @@ def cut_extrude(args: dict[str, Any]) -> dict[str, Any]:
         reversed_automatically = feature is not None
 
     rename_feature(feature, args.get("name"))
-    payload = feature_result(doc, feature, "cut", sketch=sketch, depth_mm=args.get("depth_mm", 10))
+    payload = feature_result(doc, feature, "cut", sketch=sketch, depth_mm=depth_mm)
     if reversed_automatically:
         payload["data"]["reversed_automatically"] = True
         payload["message"] += " The requested direction removed nothing, so it was cut the other way."
