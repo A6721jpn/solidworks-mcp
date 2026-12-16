@@ -176,6 +176,112 @@ def close_document(args: dict[str, Any]) -> dict[str, Any]:
                   remaining_visible_documents=visible)
 
 
+def _window_inventory(app):
+    docs = as_list(value(app, "GetDocuments"))
+    if len(docs) != value(app, "GetDocumentCount"):
+        raise RuntimeError("Incomplete document inventory.")
+    windows = {}
+    hidden_dirty = []
+    for doc in docs:
+        path = value(doc, "GetPathName")
+        visible = value(doc, "Visible")
+        dirty = value(doc, "GetSaveFlag")
+        if path is None or visible is None or dirty is None:
+            raise RuntimeError("Unknown document state.")
+        raw = path or f"untitled:{value(doc, 'GetTitle')}"
+        if not visible:
+            if dirty:
+                hidden_dirty.append(raw)
+            continue
+        key = _document_key(raw)
+        if key in windows:
+            raise RuntimeError(f"Ambiguous window identity: {raw}")
+        windows[key] = (raw, doc)
+    return windows, hidden_dirty
+
+
+@tool(
+    "save_close_except",
+    "Save changed visible documents in place and close the original windows except the specified "
+    "visible keys. Only use when authorized to save and close all other windows. Never discards "
+    "changes. Leaves untitled, failed and read-only changed documents open. Hidden references "
+    "are not saved. Supply expected_document_keys from list_open_documents to reject a stale list.",
+    {"keep_document_keys": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+     "expected_document_keys": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+    ["keep_document_keys"],
+)
+def save_close_except(args: dict[str, Any]) -> dict[str, Any]:
+    app = running_app()
+    windows, _ = _window_inventory(app)
+    keep = args.get("keep_document_keys")
+    if not isinstance(keep, list) or not keep or any(not isinstance(k, str) or not k for k in keep):
+        return result(False, "Specify at least one visible document to keep.")
+    protected = {_document_key(k) for k in keep}
+    if not protected.issubset(windows):
+        return result(False, "Keep list contains a missing window. Nothing changed.")
+    if "expected_document_keys" in args and set(windows) != {
+        _document_key(k) for k in args["expected_document_keys"]
+    }:
+        return result(False, "Visible windows changed. Refresh the list before retrying.")
+
+    saved, requested, failed = [], [], {}
+    targets = [k for k in windows if k not in protected]
+    # Save children first, then close parents before their referenced parts.
+    rank = {".sldprt": 0, ".sldasm": 1, ".slddrw": 2}
+    targets.sort(key=lambda k: rank.get(Path(windows[k][0]).suffix.lower(), 3))
+    for key in targets:
+        path, doc = windows[key]
+        try:
+            if key.startswith("untitled:") or not Path(path).is_absolute():
+                failed[path] = "Save As required."
+                continue
+            if value(doc, "GetPathName") != path or not value(doc, "Visible"):
+                failed[path] = "Window identity changed."
+                continue
+            if value(doc, "GetSaveFlag"):
+                if value(flag_methods(doc, "IsOpenedReadOnly"), "IsOpenedReadOnly") not in (False,):
+                    failed[path] = "Document is read-only or write access is unknown."
+                    continue
+                errors, warnings = byref_long(0), byref_long(0)
+                saved_ok = flag_methods(doc, "Save3").Save3(1, errors, warnings)
+                if not saved_ok or errors.value or value(doc, "GetSaveFlag") not in (False,):
+                    failed[path] = f"Save not confirmed (errors={errors.value}, warnings={warnings.value})."
+                    continue
+                saved.append(path)
+        except Exception as exc:
+            failed[path] = str(exc)
+
+    current, hidden_dirty = _window_inventory(app)
+    if set(current) != set(windows):
+        return result(False, "Window list changed while saving. No close requested.", saved=saved, failed=failed)
+    close = flag_methods(app, "CloseDoc").CloseDoc
+    for key in reversed(targets):
+        path, doc = windows[key]
+        if path in failed:
+            continue
+        try:
+            if hidden_dirty and Path(path).suffix.lower() != ".sldprt":
+                failed[path] = "Unsaved hidden references. Review before closing."
+            elif value(doc, "GetPathName") != path or not value(doc, "Visible"):
+                failed[path] = "Window identity changed."
+            elif value(doc, "GetSaveFlag") not in (False,):
+                failed[path] = "Changes pending after save."
+            else:
+                close(path)
+                requested.append(key)
+        except Exception as exc:
+            failed[path] = str(exc)
+    remaining, _ = _window_inventory(app)
+    for key in requested:
+        if key in remaining:
+            failed[windows[key][0]] = "Window still visible."
+    ok = not failed and set(remaining) == protected
+    return result(ok, "Only requested windows remain." if ok else "Review remaining windows.",
+                  saved=saved, closed=[windows[k][0] for k in requested if k not in remaining],
+                  remaining=[raw for raw, _ in remaining.values()], failed=failed,
+                  hidden_dirty=hidden_dirty)
+
+
 @tool(
     "lint_open_documents",
     "Verify that new windows are closed or are saved with an explicit keep reason. "
