@@ -168,6 +168,17 @@ geometry before trimming. It cannot certify a whole solid or detect collisions
 between separate entities. Files over 64 MiB and unsupported spline definitions
 remain unverified.
 
+### Check manufacturing constraints and fixture fit
+
+With `cadquery-ocp-novtk` 8 installed, run
+`python -m solidworks_mcp.step_process_lint part.step --process cnc_milling --construction integral --stage production`.
+The check reads one solid, screens spline complexity and face splits, and flags
+tight CNC corners and sharp pin roots on sloped or freeform surfaces. CNC findings
+are advisory at the concept stage. Repeat `--mate other.step` for parts in the
+same coordinate system to check interference and pin seating. Contact area is an
+estimate based on sampled faces. Exit codes are 0 for pass, 1 for findings that
+fail acceptance, and 2 for an incomplete check.
+
 ### Reference geometry
 `list_reference_planes`, `create_plane` (offset / angle / midplane / three points /
 parallel-through-point), `create_axis`.
