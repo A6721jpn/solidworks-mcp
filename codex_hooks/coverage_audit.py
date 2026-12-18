@@ -18,6 +18,7 @@ from ui_routes import detect as detect_ui, awaited_calls
 import selected_work
 import document_hygiene
 import design_guard
+import design_alignment
 
 
 SCRIPT_TRANSPORTS = {'run_script', 'run_recipe', 'run_macro'}
@@ -549,10 +550,12 @@ def process_hook(root, event):
                             'No hook edits code, executes evidence fields, or starts another model.')
     if kind == 'UserPromptSubmit':
         with locked(path.with_suffix('.lock')):
-            if not path.exists():
-                write_json(path, initial(session, turn))
+            state = read_json(path) if path.exists() else initial(session, turn)
+            alignment_hint = design_alignment.observe_prompt(api, root, event, path, state)
+            write_json(path, state)
         selected_work.remember_prompt(api, root, event, path)
-        return hook_context(kind, 'If this turn performs CAD operations, complete the local coverage preflight first. '
+        return hook_context(kind, (alignment_hint + ' ' if alignment_hint else '')
+                            + 'If this turn performs CAD operations, complete the local coverage preflight first. '
                             + instructions(root, path) + f' After every completed CAD job, follow {workflow}: '
                             'finish coverage, propose capability/efficiency candidates, and display the returned list. '
                             'Do not implement unselected candidates. Opaque CAD scripts require operation-note; '
@@ -563,6 +566,10 @@ def process_hook(root, event):
     if kind in {'PreToolUse', 'PostToolUse'}:
         ui = detect_ui(str(event.get('tool_name', '')), text_input(event))
         operation = analyze(event)
+        if kind == 'PreToolUse' and path.exists():
+            alignment_deny = design_alignment.pre_tool_use(api, root, read_json(path), event, operation)
+            if alignment_deny is not None:
+                return alignment_deny
         ui_metric_wrapper = event.get('tool_name') == 'functions.exec' and any(
             parts == ['tools', 'mcp__cua_repl__js'] for parts, _ in awaited_calls(text_input(event).get('code', '')))
         if operation is None and not ui:
@@ -801,7 +808,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('hook')
     commands.add_parser('catalog')
-    for name in ('preflight', 'finish', 'status', 'fallback-note', 'post-work', 'propose', 'select', 'advance', 'operation-note', 'lint-windows', 'record-window-lint', 'bind-design'):
+    for name in ('preflight', 'align', 'finish', 'status', 'fallback-note', 'post-work', 'propose', 'select', 'advance', 'operation-note', 'lint-windows', 'record-window-lint', 'bind-design'):
         command = commands.add_parser(name)
         command.add_argument('--context', required=True)
         if name == 'bind-design':
@@ -811,6 +818,8 @@ def main(argv=None):
         if name == 'preflight':
             command.add_argument('--operations', required=True)
             command.add_argument('--validation-of')
+        if name == 'align':
+            command.add_argument('--alignment', required=True)
         if name == 'finish':
             command.add_argument('--reviews', required=True)
         if name == 'fallback-note':
@@ -849,6 +858,10 @@ def main(argv=None):
                 if not inside(args.operations, root):
                     raise ValueError('Operations JSON must be inside the workspace.')
                 output = preflight(root, path, read_json(args.operations), args.validation_of)
+            elif args.command == 'align':
+                if not inside(args.alignment, root):
+                    raise ValueError('Alignment JSON must be inside the workspace.')
+                output = design_alignment.record_alignment(sys.modules[__name__], root, path, read_json(args.alignment))
             elif args.command == 'finish':
                 if not inside(args.reviews, root):
                     raise ValueError('Reviews JSON must be inside the workspace.')

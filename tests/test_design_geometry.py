@@ -26,16 +26,17 @@ class PartReviewTests(unittest.TestCase):
                          {"refill", "local_pad", "split_surface", "tiny_step", "draft", "thin_face"})
 
     def test_approved_face_is_explainable_and_evidence_is_rechecked_at_delivery(self):
-        with TemporaryDirectory() as directory, patch.object(bridge, "OUTPUT_ROOT", Path(directory) / "outputs"):
-            part = Path(directory) / "revised.SLDPRT"
+        with TemporaryDirectory() as directory, patch.object(bridge, "OUTPUT_ROOT", Path(directory).resolve() / "outputs"):
+            root = Path(directory).resolve()
+            part = root / "revised.SLDPRT"
             part.write_bytes(b"design")
-            key, folder, _ = inspected_pair(Path(directory), part)
+            key, folder, _ = inspected_pair(root, part)
             args = {"part": str(part), "review_id": key}
             self.assertTrue(bridge.review_part_design(args)["ok"])
             result = bridge.explain_part_face(dict(args, face="side"))
             self.assertEqual(result["data"]["explanation"]["purpose"], "Locate outer race")
             self.assertFalse(bridge.explain_part_face(dict(args, face="deleted"))["ok"])
-            dst = Path(directory) / "delivery.SLDPRT"
+            dst = root / "delivery.SLDPRT"
             spec = {"review_id": key, "seams": []}
             with patch("solidworks_mcp.sw_core.OUTPUT_ROOT", bridge.OUTPUT_ROOT), patch.object(
                     sw_seam_gate, "check_saved_seams", return_value={"ok": True, "configuration": "Default"}):
@@ -47,7 +48,7 @@ class PartReviewTests(unittest.TestCase):
                 intent["groups"].pop()
                 (folder / "intent.json").write_text(json.dumps(intent))
                 with self.assertRaises(ValueError):
-                    sw_seam_gate.deliver_part(part, Path(directory) / "stale.SLDPRT", spec)
+                    sw_seam_gate.deliver_part(part, root / "stale.SLDPRT", spec)
                 self.assertFalse(bridge.review_part_design(args)["ok"])
                 (folder / "after.png").write_bytes(b"unrelated image")
                 with self.assertRaises(ValueError):
