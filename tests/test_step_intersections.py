@@ -37,7 +37,7 @@ class StepIntersectionTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.path = Path(folder.name) / "sample.STP"
+        self.path = Path(folder.name).resolve() / "sample.STP"
 
     def test_intersections_do_not_depend_on_the_flag(self):
         for flag, count in ((".T.", 0), (".F.", 2), (".U.", 0)):
