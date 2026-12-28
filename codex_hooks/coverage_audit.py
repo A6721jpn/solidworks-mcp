@@ -19,6 +19,7 @@ import selected_work
 import document_hygiene
 import design_guard
 import design_alignment
+import revision_gate
 
 
 SCRIPT_TRANSPORTS = {'run_script', 'run_recipe', 'run_macro'}
@@ -564,6 +565,10 @@ def process_hook(root, event):
                             'Finish CAD first; defer unfinished work with a reason. '
                             'Unfinished owned work: ' + (selected_work.reminders(api, root, session) or 'none'))
     if kind in {'PreToolUse', 'PostToolUse'}:
+        if kind == 'PreToolUse':
+            denied = revision_gate.check(root, event)
+            if denied:
+                return denied
         ui = detect_ui(str(event.get('tool_name', '')), text_input(event))
         operation = analyze(event)
         if kind == 'PreToolUse' and path.exists():
